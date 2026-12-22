@@ -2,3 +2,18 @@
 Local development only. Python 3.12, PostgreSQL 16. Install requirements.txt, set DATABASE_URL (postgresql+psycopg), and put the verified ZIP in data/raw/twiggy_genie_v1.zip per DATASET.md.
 Run alembic upgrade head, python -m app.seed, then uvicorn app.main:app. Use a dedicated seeded test database for python -m pytest.
 POST /api/eval/token with {"diet":"veg","city":"Bengaluru","allergens":[],"budget":500}. Send the returned token as Authorization: Bearer <token> to /api/restaurants or MCP Inspector at http://127.0.0.1:8000/mcp (Streamable HTTP). Only check_connection is exposed through MCP. No live URL or agent evals yet.
+
+## Deploy (free tier)
+
+Use Neon Free PostgreSQL and a Render Free Web Service. Free services may sleep. Monitor availability without assuming continuous uptime.
+
+1. Create a Neon Free database. Use its direct hostname (no -pooler). Set DATABASE_URL yourself in the local process and Render's environment settings. Replace the postgresql:// prefix with postgresql+psycopg:// and preserve TLS parameters and URL encoding. Do not write real credentials to a file.
+2. From the project root with the verified ZIP in data/raw and the venv on PATH, run `alembic upgrade head` then `python -m app.seed` once against Neon. Expect 120 restaurants and 3000 dishes. Check counts in Neon's SQL editor with `SELECT (SELECT count(*) FROM restaurants), (SELECT count(*) FROM dishes);`. Switch the local shell back to a dedicated test database before running pytest.
+3. Connect main to a Render Free Web Service. Select Python 3, repository root, build command `pip install -r requirements.txt`, health check path `/ping`, and start command:
+   ```sh
+   alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+   ```
+   Set PYTHON_VERSION=3.12.10 and DATABASE_URL. Render supplies PORT and RENDER_EXTERNAL_HOSTNAME. The latter adds the exact public host to MCP's allowlist. POSTGRES_PASSWORD is local Compose only. No model keys are used yet.
+4. Run `python scripts/smoke_public.py https://YOUR-SERVICE.onrender.com`. Each run creates a fresh eval account. Expect seven PASS lines. Use Inspector with Streamable HTTP, /mcp and a fresh bearer as above. Never publish tokens.
+5. An optional free HTTP monitor can check /ping every five minutes. It does not query Neon or verify database readiness. Use /health for a DB check. Allow for cold starts and provider quotas.
+
