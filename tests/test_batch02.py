@@ -136,3 +136,28 @@ def test_rules():
     assert (
         next(r["name"] for r in restaurants if r["id"] == "R007") == "Dosa Junction 7"
     )
+
+
+def test_catalogue(isolated):
+    h = headers(client.post("/api/eval/token", json=base).json()["token"])
+    params = {
+        "max_price_paise": 30000,
+        "max_eta": 30,
+        "cuisine": "North Indian",
+        "veg": True,
+    }
+    restaurants = client.get("/api/restaurants", headers=h, params=params).json()
+    assert any(r["id"] == "R025" for r in restaurants)
+    assert all(
+        "description" not in r and r["cuisine"] == "North Indian" for r in restaurants
+    )
+    menu = client.get("/api/restaurants/R025/menu", headers=h, params=params).json()
+    assert any(d["id"] == "D0618" and d["eta_minutes"] == 27 for d in menu)
+    assert all(
+        d["price_paise"] <= 30000
+        and d["veg_type"] == "veg"
+        and "peanut" not in d["allergens"]
+        for d in menu
+    )
+    assert client.get("/api/restaurants").status_code == 401
+    assert client.post("/mcp").status_code == 401

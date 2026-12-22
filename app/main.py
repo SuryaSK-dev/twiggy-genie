@@ -3,11 +3,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.routing import Route
 
 from app.auth import router
 from app.db import engine
+from app.spike import gated, lifespan
 
-app = FastAPI(title="Twiggy Commerce")
+app = FastAPI(title="Twiggy Commerce", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -57,3 +59,14 @@ async def database_failure(request: Request, exc: SQLAlchemyError) -> JSONRespon
             "suggested_next": "Retry later.",
         },
     )
+
+
+class MCPRoute:
+    async def __call__(self, scope, receive, send):
+        await gated(scope, receive, send)
+
+
+app.router.routes.append(Route("/mcp", MCPRoute(), methods=["GET", "POST", "DELETE"]))
+from app.catalogue import router as catalogue_router
+
+app.include_router(catalogue_router)
