@@ -6,16 +6,21 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.routing import Route
 
 from app.auth import router
-from app.db import engine
+from app.db import connect
 from app.spike import gated, lifespan
 
 app = FastAPI(title="Twiggy Commerce", lifespan=lifespan)
 
 
+@app.get("/ping")
+def ping() -> dict[str, str]:
+    return {"status": "ok"}
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     try:
-        with engine.connect() as conn:
+        with connect() as conn:
             conn.execute(text("SELECT id FROM dishes LIMIT 1"))
     except SQLAlchemyError:
         raise HTTPException(

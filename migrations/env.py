@@ -1,8 +1,8 @@
 from alembic import context
 
-from app.db import engine
+from app.db import connect
 
-with engine.connect() as connection:
+with connect() as connection:
     context.configure(connection=connection)
     with context.begin_transaction():
         context.run_migrations()

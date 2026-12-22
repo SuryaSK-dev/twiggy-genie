@@ -1,9 +1,11 @@
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException
 from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
@@ -13,8 +15,21 @@ from starlette.types import Receive, Scope, Send
 
 from app.auth import authenticate
 
+hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
+origins = ["http://" + host for host in hosts]
+if public_host := os.environ.get("RENDER_EXTERNAL_HOSTNAME"):
+    hosts.append(public_host)
+    origins.append("https://" + public_host)
 server = FastMCP(
-    "Twiggy", stateless_http=True, json_response=True, streamable_http_path="/mcp"
+    "Twiggy",
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=hosts,
+        allowed_origins=origins,
+    ),
+    stateless_http=True,
+    json_response=True,
+    streamable_http_path="/mcp",
 )
 transport = server.streamable_http_app()
 

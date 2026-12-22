@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from app.auth import fail, identity
-from app.db import engine
+from app.db import connect
 from app.policy import ALLERGENS, check, eta
 
 router = APIRouter(prefix="/api")
@@ -25,7 +25,7 @@ class Filters(BaseModel):
 def catalogue_for(
     uid: UUID, f: Filters, restaurant_id: str | None = None
 ) -> list[dict]:
-    with engine.connect() as c:
+    with connect() as c:
         p = (
             c.execute(text("SELECT * FROM profiles WHERE user_id=:uid"), {"uid": uid})
             .mappings()

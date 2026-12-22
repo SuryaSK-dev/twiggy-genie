@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter
 from sqlalchemy import MetaData, Table
 from sqlalchemy.dialects.postgresql import insert
 
-from app.db import engine
+from app.db import connect
 
 ARCHIVE = Path("data/raw/twiggy_genie_v1.zip")
 SUSPICIOUS = re.compile(
@@ -79,7 +79,7 @@ def catalogue() -> tuple[list[dict], list[dict]]:
 
 def seed() -> None:
     restaurants, dishes = catalogue()
-    with engine.begin() as conn:
+    with connect() as conn, conn.begin():
         for name, rows in [("restaurants", restaurants), ("dishes", dishes)]:
             table = Table(name, MetaData(), autoload_with=conn)
             stmt = insert(table)

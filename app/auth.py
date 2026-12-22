@@ -11,7 +11,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import Connection, text
 
-from app.db import engine
+from app.db import connect
 from app.policy import ALLERGENS, allergen, diet, now_ist
 
 router = APIRouter(prefix="/api")
@@ -112,7 +112,7 @@ def issue(c: Connection, uid: UUID) -> dict[str, str]:
 
 
 def authenticate(token: str) -> UUID:
-    with engine.connect() as c:
+    with connect() as c:
         uid = c.scalar(
             text(
                 "SELECT user_id FROM access_tokens WHERE token_hash=:hash AND revoked_at IS NULL AND expires_at>:now"
@@ -134,7 +134,7 @@ def identity(
 
 @router.post("/eval/token")
 def evaluation(p: Profile) -> dict[str, str]:
-    with engine.begin() as c:
+    with connect() as c, c.begin():
         uid = c.scalar(
             text("INSERT INTO users(is_eval_user) VALUES(true) RETURNING id")
         )
@@ -145,7 +145,7 @@ def evaluation(p: Profile) -> dict[str, str]:
 @router.post("/auth/signup")
 def signup(data: Signup) -> dict[str, str]:
     hashed = passwords.hash(data.password)
-    with engine.begin() as c:
+    with connect() as c, c.begin():
         uid = c.scalar(
             text(
                 "INSERT INTO users(email,password_hash) VALUES(:email,:hash) ON CONFLICT(email) DO NOTHING RETURNING id"
@@ -160,7 +160,7 @@ def signup(data: Signup) -> dict[str, str]:
 
 @router.post("/auth/login")
 def login(data: Credentials) -> dict[str, str]:
-    with engine.begin() as c:
+    with connect() as c, c.begin():
         row = c.execute(
             text(
                 "SELECT id,password_hash FROM users WHERE email=:email AND NOT is_eval_user"
@@ -178,7 +178,7 @@ def login(data: Credentials) -> dict[str, str]:
 
 @router.get("/profile")
 def profile(uid: Annotated[UUID, Depends(identity)]) -> dict:
-    with engine.connect() as c:
+    with connect() as c:
         result = dict(
             c.execute(
                 text(
@@ -199,7 +199,7 @@ def profile(uid: Annotated[UUID, Depends(identity)]) -> dict:
 
 @router.put("/profile")
 def replace(p: Profile, uid: Annotated[UUID, Depends(identity)]) -> dict:
-    with engine.begin() as c:
+    with connect() as c, c.begin():
         save(c, uid, p)
         c.execute(
             text(
