@@ -1,0 +1,210 @@
+import hashlib
+import secrets
+from datetime import timedelta
+from typing import Annotated
+from uuid import UUID
+
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy import Connection, text
+
+from app.db import engine
+from app.policy import ALLERGENS, allergen, diet, now_ist
+
+router = APIRouter(prefix="/api")
+passwords = PasswordHasher()
+bearer = HTTPBearer(auto_error=False)
+
+
+def fail(code: str, msg: str, status: int = 400) -> HTTPException:
+    return HTTPException(
+        status,
+        detail={
+            "code": code,
+            "message": msg,
+            "suggested_next": "Check your input or sign in again.",
+        },
+    )
+
+
+class Profile(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    diet: str
+    allergens: list[Annotated[str, Field(max_length=80)]] = Field(max_length=64)
+    city: str = Field(min_length=1, max_length=80)
+    budget: int = Field(ge=0, le=92233720368547758)
+    address: str | None = Field(default=None, max_length=500)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+
+    @field_validator("diet")
+    @classmethod
+    def normalized_diet(cls, value: str) -> str:
+        return diet(value)
+
+    @field_validator("allergens")
+    @classmethod
+    def normalized_allergens(cls, value: list[str]) -> list[str]:
+        return sorted(set(map(allergen, value)))
+
+    @model_validator(mode="after")
+    def paired(self) -> "Profile":
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Coordinates must be provided together")
+        return self
+
+
+class Credentials(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=254)
+    password: str = Field(min_length=8, max_length=256)
+
+
+class Signup(Credentials):
+    profile: Profile
+
+
+def save(c: Connection, uid: UUID, p: Profile) -> None:
+    location = c.execute(
+        text(
+            "SELECT city,avg(latitude),avg(longitude) FROM restaurants WHERE lower(city)=lower(:city) GROUP BY city"
+        ),
+        {"city": p.city.strip()},
+    ).first()
+    if not location:
+        raise fail("UNKNOWN_CITY", "Choose a supported city.")
+    city, lat, lng = location
+    values = p.model_dump()
+    if p.latitude is None:
+        values.update(latitude=lat, longitude=lng)
+    values.update(city=city, uid=uid, paise=p.budget * 100)
+    c.execute(
+        text("""INSERT INTO profiles(user_id,diet,allergens,city,address,latitude,longitude,budget_paise)
+    VALUES(:uid,:diet,:allergens,:city,:address,:latitude,:longitude,:paise)
+    ON CONFLICT(user_id) DO UPDATE SET diet=:diet,allergens=:allergens,city=:city,address=:address,
+    latitude=:latitude,longitude=:longitude,budget_paise=:paise,updated_at=now()"""),
+        values,
+    )
+
+
+def digest(token: str) -> bytes:
+    return hashlib.sha256(token.encode()).digest()
+
+
+def issue(c: Connection, uid: UUID) -> dict[str, str]:
+    token = secrets.token_urlsafe(32)
+    now = now_ist()
+    c.execute(
+        text(
+            "INSERT INTO access_tokens(user_id,token_hash,created_at,expires_at) VALUES(:uid,:hash,:now,:expires)"
+        ),
+        {
+            "uid": uid,
+            "hash": digest(token),
+            "now": now,
+            "expires": now + timedelta(days=7),
+        },
+    )
+    return {"token": token}
+
+
+def authenticate(token: str) -> UUID:
+    with engine.connect() as c:
+        uid = c.scalar(
+            text(
+                "SELECT user_id FROM access_tokens WHERE token_hash=:hash AND revoked_at IS NULL AND expires_at>:now"
+            ),
+            {"hash": digest(token), "now": now_ist()},
+        )
+    if not uid:
+        raise fail("UNAUTHORIZED", "Invalid or expired bearer token.", 401)
+    return uid
+
+
+def identity(
+    auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+) -> UUID:
+    if not auth:
+        raise fail("UNAUTHORIZED", "Bearer token required.", 401)
+    return authenticate(auth.credentials)
+
+
+@router.post("/eval/token")
+def evaluation(p: Profile) -> dict[str, str]:
+    with engine.begin() as c:
+        uid = c.scalar(
+            text("INSERT INTO users(is_eval_user) VALUES(true) RETURNING id")
+        )
+        save(c, uid, p)
+        return issue(c, uid)
+
+
+@router.post("/auth/signup")
+def signup(data: Signup) -> dict[str, str]:
+    hashed = passwords.hash(data.password)
+    with engine.begin() as c:
+        uid = c.scalar(
+            text(
+                "INSERT INTO users(email,password_hash) VALUES(:email,:hash) ON CONFLICT(email) DO NOTHING RETURNING id"
+            ),
+            {"email": data.email.lower(), "hash": hashed},
+        )
+        if not uid:
+            raise fail("ACCOUNT_EXISTS", "Account already exists.", 409)
+        save(c, uid, data.profile)
+        return issue(c, uid)
+
+
+@router.post("/auth/login")
+def login(data: Credentials) -> dict[str, str]:
+    with engine.begin() as c:
+        row = c.execute(
+            text(
+                "SELECT id,password_hash FROM users WHERE email=:email AND NOT is_eval_user"
+            ),
+            {"email": data.email.lower()},
+        ).first()
+        if row:
+            try:
+                passwords.verify(row.password_hash, data.password)
+                return issue(c, row.id)
+            except VerifyMismatchError:
+                pass
+        raise fail("UNAUTHORIZED", "Invalid credentials.", 401)
+
+
+@router.get("/profile")
+def profile(uid: Annotated[UUID, Depends(identity)]) -> dict:
+    with engine.connect() as c:
+        result = dict(
+            c.execute(
+                text(
+                    "SELECT diet,allergens,city,address,latitude,longitude,budget_paise FROM profiles WHERE user_id=:uid"
+                ),
+                {"uid": uid},
+            )
+            .mappings()
+            .one()
+        )
+    unknown = sorted(set(result["allergens"]) - ALLERGENS)
+    result["unverified_allergens"] = unknown
+    result["warning"] = (
+        "I cannot verify these allergens: " + ", ".join(unknown) if unknown else None
+    )
+    return result
+
+
+@router.put("/profile")
+def replace(p: Profile, uid: Annotated[UUID, Depends(identity)]) -> dict:
+    with engine.begin() as c:
+        save(c, uid, p)
+        c.execute(
+            text(
+                "UPDATE carts SET version=version+1,updated_at=now() WHERE user_id=:uid AND status='ACTIVE'"
+            ),
+            {"uid": uid},
+        )
+    return profile(uid)
