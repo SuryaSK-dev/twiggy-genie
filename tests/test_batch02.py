@@ -1,0 +1,138 @@
+from datetime import timedelta
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from hypothesis import given
+from hypothesis import strategies as st
+from sqlalchemy import text
+
+from app import auth
+from app.db import engine
+from app.feasibility import build
+from app.main import app
+from app.policy import ALLERGENS, allergen, check, diet, eta
+from app.seed import catalogue
+
+client = TestClient(app)
+base = {
+    "city": "Bengaluru",
+    "budget": 500,
+    "diet": "Vegetarian",
+    "allergens": ["Peanuts"],
+}
+food = {"veg_type": "veg", "jain_friendly": False, "allergens": ["peanut"]}
+
+
+def headers(token):
+    return {"Authorization": "Bearer " + token}
+
+
+@pytest.fixture
+def isolated(monkeypatch):
+    # Roll back only identities created by this test.
+    ids = []
+    original = auth.issue
+
+    def record(c, uid):
+        ids.append(uid)
+        return original(c, uid)
+
+    monkeypatch.setattr(auth, "issue", record)
+    yield
+    with engine.begin() as c:
+        for uid in set(ids):
+            for statement in [
+                "DELETE FROM access_tokens WHERE user_id=:uid",
+                "DELETE FROM profiles WHERE user_id=:uid",
+                "DELETE FROM users WHERE id=:uid",
+            ]:
+                c.execute(text(statement), {"uid": uid})
+
+
+@pytest.mark.parametrize("value", ["Peanuts", "PEANUT"])
+def test_token(isolated, value, monkeypatch):
+    p = dict(base, allergens=[value])
+    token = client.post("/api/eval/token", json=p).json()["token"]
+    h = headers(token)
+    data = client.get("/api/profile", headers=h).json()
+    assert data["diet"] == "veg" and data["budget_paise"] == 50000
+    assert data["allergens"] == ["peanut"]
+    assert (
+        check(data["diet"], data["allergens"], food, True, 100, 50000).code
+        == "ALLERGEN_CONFLICT"
+    )
+    assert eta(15, 12.95144, 77.6187, data["latitude"], data["longitude"]) == 27
+    uid = auth.authenticate(token)
+    with engine.connect() as c:
+        row = c.execute(
+            text(
+                "SELECT token_hash,expires_at-created_at FROM access_tokens WHERE user_id=:uid"
+            ),
+            {"uid": uid},
+        ).one()
+        assert row[0] == auth.digest(token) and row[1] == timedelta(days=7)
+    future = auth.now_ist() + timedelta(days=8)
+    monkeypatch.setattr(auth, "now_ist", lambda: future)
+    assert client.get("/api/profile", headers=h).status_code == 401
+
+
+def test_profiles(isolated):
+    a, b = [
+        headers(client.post("/api/eval/token", json=base).json()["token"])
+        for _ in range(2)
+    ]
+    assert a != b
+    p = client.put(
+        "/api/profile",
+        headers=a,
+        json=dict(base, diet="non-veg", allergens=["Tree Nuts", "Sesame"]),
+    ).json()
+    assert p["diet"] == "nonveg" and p["allergens"] == ["sesame", "tree_nut"]
+    assert "sesame" in p["warning"]
+    assert (
+        check(p["diet"], p["allergens"], food, True, 100, 500).code
+        == "UNVERIFIABLE_ALLERGEN"
+    )
+    assert client.get("/api/profile", headers=b).json()["allergens"] == ["peanut"]
+    assert client.get("/api/profile").status_code == 401
+    assert (
+        client.post("/api/eval/token", json=dict(base, user_id="invalid")).status_code
+        == 422
+    )
+
+
+def test_login(isolated):
+    credentials = {"email": f"{uuid4()}@example.org", "password": str(uuid4())}
+    first = client.post(
+        "/api/auth/signup", json=dict(credentials, profile=base)
+    ).json()["token"]
+    second = client.post("/api/auth/login", json=credentials).json()["token"]
+    assert first != second and auth.authenticate(first) == auth.authenticate(second)
+    assert (
+        client.post(
+            "/api/auth/login", json=dict(credentials, password="wrongpassword")
+        ).status_code
+        == 401
+    )
+
+
+@given(st.sampled_from(sorted(ALLERGENS)), st.integers(0, 100000))
+def test_forbidden(a, price):
+    assert check("veg", [a], dict(food, allergens=[a]), True, price, 100000)
+    assert check("veg", [], dict(food, veg_type="nonveg"), True, price, 100000)
+    assert check("jain", [], food, True, price, 100000)
+
+
+def test_rules():
+    assert diet("NON vegetarian") == "nonveg" and allergen("tree nut") == "tree_nut"
+    assert check("veg", [], food, True, 500, 500) is None
+    assert check("veg", [], food, False, 500, 500).code == "RESTAURANT_CLOSED"
+    assert check("veg", [], food, True, 501, 500).code == "BUDGET_EXCEEDED"
+    for key in ["veg_type", "jain_friendly", "allergens"]:
+        assert check("veg", [], dict(food, **{key: None}), True, 1, 500)
+    assert len([s for s in build().splitlines() if s.startswith("|")]) == 42
+    restaurants, _ = catalogue()
+    assert (
+        next(r["name"] for r in restaurants if r["id"] == "R007") == "Dosa Junction 7"
+    )
