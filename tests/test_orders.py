@@ -17,9 +17,12 @@ def test_placement(buyer):
     cid = q["confirmation_id"]
     with pytest.raises(DomainError, match="CONFIRMATION_EXPIRED"):
         place_order(buyer, cid, clock=lambda: q["expires_at"])
-    with pytest.raises(DomainError, match="EXTRA_CONFIRMATION_REQUIRED"):
+    with pytest.raises(DomainError, match="HIGH_VALUE_CONFIRMATION_REQUIRED"):
         place_order(buyer, cid)
-    result = place_order(buyer, cid, extra_confirmed=True)
+    with pytest.raises(DomainError, match="HIGH_VALUE_CONFIRMATION_REQUIRED") as wrong:
+        place_order(buyer, cid, acknowledge_total_paise=217599)
+    assert "Rs 2176.00" in wrong.value.failure.suggested_next
+    result = place_order(buyer, cid, acknowledge_total_paise=217600)
     assert result["total_paise"] == 217600
     assert not view_cart(buyer)["items"]
     assert (
@@ -49,3 +52,12 @@ def test_changed(buyer):
             c.scalar(text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": buyer})
             == 0
         )
+
+
+def test_double_preview(buyer):
+    add_to_cart(buyer, "D0618")
+    a, b = [preview_order(buyer)["confirmation_id"] for _ in range(2)]
+    assert a != b
+    place_order(buyer, a)
+    with pytest.raises(DomainError, match="CART_CHANGED"):
+        place_order(buyer, b)

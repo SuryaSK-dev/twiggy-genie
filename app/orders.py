@@ -14,7 +14,7 @@ def place_order(
     uid: UUID,
     confirmation_id: UUID | str,
     *,
-    extra_confirmed: bool = False,
+    acknowledge_total_paise: int | None = None,
     clock: Clock = now_ist,
 ) -> dict:
     try:
@@ -68,24 +68,29 @@ def place_order(
             raise DomainError(
                 "CONFIRMATION_EXPIRED", "Confirmation expired.", "Preview again."
             )
-        if q["requires_extra_confirmation"] and extra_confirmed is not True:
+        if q["requires_extra_confirmation"] and (
+            type(acknowledge_total_paise) is not int
+            or acknowledge_total_paise != q["total_paise"]
+        ):
             raise DomainError(
-                "EXTRA_CONFIRMATION_REQUIRED",
+                "HIGH_VALUE_CONFIRMATION_REQUIRED",
                 "Total exceeds Rs 2000.",
-                "Request an additional explicit confirmation.",
+                f"Ask the user to confirm the total of Rs {q['total_paise'] // 100}.{q['total_paise'] % 100:02d}, then call place_order again with that amount.",
             )
         taken = c.scalar(
             text("""UPDATE order_confirmations SET consumed_at=:now
         WHERE user_id=:u AND id=:cid AND consumed_at IS NULL AND expires_at>:now
         AND cart_id=:cart AND cart_version=:version AND snapshot_hash=:hash
-        AND (NOT requires_extra_confirmation OR :extra) RETURNING id"""),
+        AND (NOT requires_extra_confirmation OR total_paise=:ack) RETURNING id"""),
             {
                 **args,
                 "now": now,
                 "cart": cart["id"],
                 "version": cart["version"],
                 "hash": q["snapshot_hash"],
-                "extra": extra_confirmed is True,
+                "ack": acknowledge_total_paise
+                if q["requires_extra_confirmation"]
+                else None,
             },
         )
         if not taken:

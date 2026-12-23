@@ -6,13 +6,18 @@ from app.db import connect
 from app.domain import DomainError
 from app.policy import Clock, now_ist
 
-STAGES = (
-    (0, "PLACED"),
-    (60, "ACCEPTED"),
-    (180, "PREPARING"),
-    (900, "OUT_FOR_DELIVERY"),
-    (1800, "DELIVERED"),
-)
+
+def stage(elapsed: float, eta_minutes: int) -> str:
+    if elapsed < 120:
+        return "PLACED"
+    if elapsed < 360:
+        return "ACCEPTED"
+    delivery = eta_minutes * 60
+    if elapsed < (360 + delivery) / 2:
+        return "PREPARING"
+    if elapsed < delivery:
+        return "OUT_FOR_DELIVERY"
+    return "DELIVERED"
 
 
 def _status(uid: UUID, order_id: UUID | str, clock: Clock, cancel: bool) -> dict:
@@ -25,7 +30,7 @@ def _status(uid: UUID, order_id: UUID | str, clock: Clock, cancel: bool) -> dict
         row = (
             c.execute(
                 text(
-                    "SELECT placed_at,cancelled_at FROM orders WHERE user_id=:u AND id=:id FOR UPDATE"
+                    "SELECT placed_at,cancelled_at,eta_minutes FROM orders WHERE user_id=:u AND id=:id FOR UPDATE"
                 ),
                 args,
             )
@@ -36,7 +41,7 @@ def _status(uid: UUID, order_id: UUID | str, clock: Clock, cancel: bool) -> dict
             raise DomainError("ORDER_NOT_FOUND", "Unknown order.")
         now = clock()
         elapsed = max(0, (now - row["placed_at"]).total_seconds())
-        status = next(name for seconds, name in reversed(STAGES) if elapsed >= seconds)
+        status = stage(elapsed, row["eta_minutes"])
         if row["cancelled_at"]:
             status = "CANCELLED"
         elif cancel:

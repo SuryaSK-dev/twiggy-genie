@@ -61,17 +61,28 @@ def test_lifecycle(buyer):
     try:
         with pytest.raises(DomainError, match="INVALID_CONFIRMATION"):
             place_order(other, cid)
+        assert view_cart(other) == {"items": [], "total_paise": 0}
         order = place_order(buyer, cid)
         oid = order["order_id"]
         for op in (track_order, cancel_order):
-            with pytest.raises(DomainError, match="ORDER_NOT_FOUND"):
+            with pytest.raises(DomainError) as hidden:
                 op(other, oid)
+            with pytest.raises(DomainError) as absent:
+                op(other, uuid4())
+            assert (
+                hidden.value.failure == absent.value.failure
+                and hidden.value.failure.code == "ORDER_NOT_FOUND"
+            )
         for seconds, name in [
             (0, "PLACED"),
-            (60, "ACCEPTED"),
-            (180, "PREPARING"),
-            (900, "OUT_FOR_DELIVERY"),
-            (1800, "DELIVERED"),
+            (119, "PLACED"),
+            (120, "ACCEPTED"),
+            (359, "ACCEPTED"),
+            (360, "PREPARING"),
+            (989, "PREPARING"),
+            (990, "OUT_FOR_DELIVERY"),
+            (1619, "OUT_FOR_DELIVERY"),
+            (1620, "DELIVERED"),
         ]:
             assert (
                 track_order(
@@ -83,11 +94,11 @@ def test_lifecycle(buyer):
             )
         with pytest.raises(DomainError, match="CANCELLATION_CLOSED"):
             cancel_order(
-                buyer, oid, clock=lambda: order["placed_at"] + timedelta(seconds=180)
+                buyer, oid, clock=lambda: order["placed_at"] + timedelta(seconds=360)
             )
         add_to_cart(buyer, "D0618")
         second = place_order(buyer, preview_order(buyer)["confirmation_id"])
-        for seconds in [179, 1801]:
+        for seconds in [359, 1801]:
             assert (
                 cancel_order(
                     buyer,
@@ -137,7 +148,7 @@ def test_forbidden_service(buyer, allergy, quantity):
     with pytest.raises(DomainError, match=code):
         preview_order(buyer)
     with pytest.raises(DomainError, match=code):
-        place_order(buyer, cid, extra_confirmed=True)
+        place_order(buyer, cid, acknowledge_total_paise=quantity * 27200)
     with connect() as c:
         assert (
             c.scalar(text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": buyer})
