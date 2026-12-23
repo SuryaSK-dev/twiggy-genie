@@ -123,3 +123,24 @@ async def test_reset(genie, account):
             assert not db.scalar(
                 text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": uid}
             )
+
+
+@pytest.mark.anyio
+async def test_memory(genie, account):
+    a, _ = account(allergens=["dairy"])
+    b, _ = account()
+    url = "/api/genie/preferences"
+    async with client(genie, a) as c, client(genie, b) as other:
+        await send(c, "show spicy meals")
+        assert (await c.get(url)).json() == []
+        await send(c, "I prefer spicy")
+        saved = (await c.get(url)).json()
+        assert len(saved) == 1 and saved[0]["preference"] == "spicy"
+        path = url + "/" + saved[0]["id"]
+        await other.delete(path)
+        assert (await c.get(url)).json() == saved and (
+            await other.get(url)
+        ).json() == []
+        assert "cart_update" not in await send(c, "add D0618")
+        await c.delete(path)
+        assert (await c.get(url)).json() == []

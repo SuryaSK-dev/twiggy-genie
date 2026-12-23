@@ -16,6 +16,8 @@ from app.db import connect
 from app.domain import DomainError
 from app.genie import checkout, llm
 from app.genie.agent import clean, turn
+from app.genie.preferences import remember
+from app.genie.preferences import router as preferences_router
 
 router = APIRouter(prefix="/api/genie")
 Account = Annotated[UUID, Depends(identity)]
@@ -79,13 +81,14 @@ def record(uid: UUID, tokens: int) -> None:
 @router.post("/chat")
 async def chat(uid: Account, body: Message, request: Request):
     credential = request.headers["authorization"].split()[1]
+    prefs = await run_in_threadpool(remember, uid, body.message)
     queue: asyncio.Queue = asyncio.Queue()
 
     async def produce():
         try:
             message = body.message.replace(credential, "[redacted]")
             async for kind, data in turn(
-                uid, credential, message, llm.model(), checkout.request, []
+                uid, credential, message, llm.model(), checkout.request, prefs
             ):
                 if kind == "usage":
                     await run_in_threadpool(record, uid, data["tokens"])
@@ -121,3 +124,6 @@ async def chat(uid: Account, body: Message, request: Request):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+router.include_router(preferences_router)
