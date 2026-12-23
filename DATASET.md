@@ -50,3 +50,6 @@ Run python -m app.feasibility to regenerate FEASIBILITY.md. No nutrition field c
 ## Production seed proposal
 
 Fetch https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip in a release job. Verify SHA-256 c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f before mounting the archive at data/raw/twiggy_genie_v1.zip relative to the app directory. Keep a verified private artifact for redeployment. Fail the release on mismatch. Run alembic upgrade head and python -m app.seed once against persistent PostgreSQL before promoting a release. Start API replicas with uvicorn only. The Compose startup is for local use. No runtime download or public dataset redistribution is needed.
+
+## Day 2 zero-match review
+Intents 5, 15 and 29 have no biryani dishes in Pune or Delhi, even before filtering. Intents 20 and 34 have no Desserts restaurants in Mumbai or Hyderabad and inspection of the local dish names found no dessert alternatives. The quantity budget in 5 and price cap in 34 independently eliminate all items. Keep the matcher. For intent 6, call match_name on city-scoped candidates. RESTAURANT_NOT_FOUND asks one question and offers names only. Never choose a suggestion without user input.

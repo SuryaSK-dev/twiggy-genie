@@ -123,3 +123,22 @@ def menu(
     filters: Annotated[Filters, Query()],
 ) -> list[dict]:
     return catalogue_for(uid, filters, restaurant_id)
+
+
+def match_name(name: str, candidates: list[dict]) -> str:
+    """Pass city-scoped candidates. Only an exact name authorizes selection."""
+    from difflib import get_close_matches
+
+    from app.domain import DomainError
+
+    names = {r["name"].casefold(): r for r in candidates}
+    key = name.strip().casefold()
+    if key in names:
+        return str(names[key]["id"])
+    suggestions = [
+        names[k]["name"] for k in get_close_matches(key, names, n=3, cutoff=0.55)
+    ]
+    question = "Which restaurant did you mean?"
+    if suggestions:
+        question += " Suggestions: " + ", ".join(suggestions)
+    raise DomainError("RESTAURANT_NOT_FOUND", "No exact restaurant match.", question)
