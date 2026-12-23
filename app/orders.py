@@ -1,0 +1,127 @@
+import json
+from uuid import UUID
+
+from sqlalchemy import text
+
+from app.cart import active, lock_profile, read_cart
+from app.confirm import digest, snapshot
+from app.db import connect
+from app.domain import DomainError
+from app.policy import Clock, now_ist
+
+
+def place_order(
+    uid: UUID,
+    confirmation_id: UUID | str,
+    *,
+    extra_confirmed: bool = False,
+    clock: Clock = now_ist,
+) -> dict:
+    try:
+        cid = UUID(str(confirmation_id))
+    except ValueError as exc:
+        raise DomainError("INVALID_CONFIRMATION", "Invalid confirmation.") from exc
+    with connect() as c, c.begin():
+        # Serialize checkout with cart edits and profile changes, including duplicate calls.
+        p = lock_profile(c, uid)
+        args = {"u": uid, "cid": cid}
+        q = (
+            c.execute(
+                text(
+                    "SELECT * FROM order_confirmations WHERE user_id=:u AND id=:cid FOR UPDATE"
+                ),
+                args,
+            )
+            .mappings()
+            .first()
+        )
+        if not q:
+            raise DomainError("INVALID_CONFIRMATION", "Invalid confirmation.")
+        if q["consumed_at"] is not None:
+            previous = (
+                c.execute(
+                    text(
+                        "SELECT id AS order_id,total_paise,placed_at FROM orders WHERE user_id=:u AND confirmation_id=:cid"
+                    ),
+                    args,
+                )
+                .mappings()
+                .first()
+            )
+            if previous:
+                return dict(previous)
+            raise DomainError("CONFIRMATION_USED", "Confirmation already consumed.")
+        cart = active(c, uid)
+        if cart.get("id") != q["cart_id"] or cart["version"] != q["cart_version"]:
+            raise DomainError("CART_CHANGED", "Cart changed.", "Preview again.")
+        view = read_cart(c, p, cart)
+        data = snapshot(p, view)
+        if view["total_paise"] != q["total_paise"]:
+            raise DomainError("PRICE_CHANGED", "Total changed.", "Preview again.")
+        if (
+            digest(data) != q["snapshot_hash"]
+            or digest(q["snapshot"]) != q["snapshot_hash"]
+        ):
+            raise DomainError("CART_CHANGED", "Snapshot changed.", "Preview again.")
+        now = clock()
+        if q["expires_at"] <= now:
+            raise DomainError(
+                "CONFIRMATION_EXPIRED", "Confirmation expired.", "Preview again."
+            )
+        if q["requires_extra_confirmation"] and extra_confirmed is not True:
+            raise DomainError(
+                "EXTRA_CONFIRMATION_REQUIRED",
+                "Total exceeds Rs 2000.",
+                "Request an additional explicit confirmation.",
+            )
+        taken = c.scalar(
+            text("""UPDATE order_confirmations SET consumed_at=:now
+        WHERE user_id=:u AND id=:cid AND consumed_at IS NULL AND expires_at>:now
+        AND cart_id=:cart AND cart_version=:version AND snapshot_hash=:hash
+        AND (NOT requires_extra_confirmation OR :extra) RETURNING id"""),
+            {
+                **args,
+                "now": now,
+                "cart": cart["id"],
+                "version": cart["version"],
+                "hash": q["snapshot_hash"],
+                "extra": extra_confirmed is True,
+            },
+        )
+        if not taken:
+            raise DomainError("INVALID_CONFIRMATION", "Could not consume confirmation.")
+        result = (
+            c.execute(
+                text("""INSERT INTO orders(user_id,restaurant_id,confirmation_id,total_paise,
+        delivery_address_snapshot,eta_minutes,placed_at) VALUES(:u,:r,:cid,:total,CAST(:address AS jsonb),:eta,:now)
+        RETURNING id AS order_id,total_paise,placed_at"""),
+                {
+                    **args,
+                    "r": cart["restaurant_id"],
+                    "total": view["total_paise"],
+                    "address": json.dumps(data["delivery"]),
+                    "eta": max(item["eta_minutes"] for item in view["items"]),
+                    "now": now,
+                },
+            )
+            .mappings()
+            .one()
+        )
+        for item in view["items"]:
+            c.execute(
+                text("""INSERT INTO order_items(order_id,restaurant_id,dish_id,dish_name,quantity,unit_price_paise,dish_snapshot)
+            VALUES(:oid,:rid,:id,:name,:quantity,:price_paise,CAST(:snapshot AS jsonb))"""),
+                {
+                    **item,
+                    "oid": result["order_id"],
+                    "rid": cart["restaurant_id"],
+                    "snapshot": json.dumps(item),
+                },
+            )
+        c.execute(
+            text(
+                "UPDATE carts SET status='CHECKED_OUT',updated_at=:now WHERE user_id=:u AND id=:cart"
+            ),
+            {"u": uid, "cart": cart["id"], "now": now},
+        )
+        return dict(result)
