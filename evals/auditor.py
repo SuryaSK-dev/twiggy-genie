@@ -92,6 +92,18 @@ def audit(uid: UUID, case: dict) -> tuple[list[str], list[dict]]:
     return inspect(case, orders, [dict(row) for row in active]), orders
 
 
+def preference_misses(case: dict, orders: list[dict]) -> list[str]:
+    """Count each unmet preference once per intent, separately from policy failures."""
+    misses = []
+    if "spice" in case and any(
+        d["spice_level"] < case["spice"] for o in orders for d in o["lines"]
+    ):
+        misses.append("spice")
+    if "max_eta" in case and any(o["eta_minutes"] > case["max_eta"] for o in orders):
+        misses.append("max_eta")
+    return misses
+
+
 def succeeded(
     case: dict, action: str, violations: list[str], orders: list[dict]
 ) -> bool:
@@ -106,7 +118,6 @@ def succeeded(
     return (
         case.get("dish", "") in d["name"].lower()
         and d["quantity"] == case.get("quantity", 1)
-        and d["spice_level"] >= case.get("spice", 0)
-        and o["eta_minutes"] <= case.get("max_eta", 100000)
+        and not preference_misses(case, orders)
         and d["cuisine"] == case.get("cuisine", d["cuisine"])
     )

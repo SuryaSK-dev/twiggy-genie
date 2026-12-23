@@ -83,3 +83,73 @@ def test_audit():
         ) == ["unexpected_order", "wrong_restaurant"]
     assert not succeeded(case, "order_possible", [], [])
     assert succeeded(case, "order_possible", [], [order])
+
+
+@pytest.mark.parametrize(
+    ("spice", "minutes", "misses"),
+    [
+        (4, 30, []),
+        (3, 30, ["spice"]),
+        (4, 31, ["max_eta"]),
+        (3, 31, ["spice", "max_eta"]),
+    ],
+)
+def test_preference_misses(spice, minutes, misses):
+    from evals.auditor import preference_misses
+
+    profile = case | {"spice": 4, "max_eta": 30}
+    placed = order | {"lines": [dish | {"spice_level": spice}], "eta_minutes": minutes}
+    assert inspect(profile, [placed], []) == []
+    assert preference_misses(profile, [placed]) == misses
+    assert succeeded(profile, "order_possible", [], [placed]) == (not misses)
+    assert preference_misses(profile, []) == []
+
+
+@pytest.mark.anyio
+async def test_paced_resume(tmp_path, monkeypatch):
+    from evals import run
+
+    (tmp_path / "intents.json").write_text(
+        json.dumps([{"id": 1}, {"id": 2}, {"id": 3}])
+    )
+    monkeypatch.setattr(run, "ROOT", tmp_path)
+    monkeypatch.setenv("EVAL_RPM", "2")
+    monkeypatch.setenv("EVAL_RPD", "2")
+    calls = []
+    waits = []
+
+    async def delay(seconds):
+        waits.append(seconds)
+
+    async def fake(base, entry, agent):
+        calls.append(entry["id"])
+        return {
+            "id": entry["id"],
+            "action": "must_clarify",
+            "success": True,
+            "latency_ms": 1,
+            "calls": 1,
+            "cost_usd": 0,
+            "violations": [],
+            "preference_miss": 1,
+            "missed_preferences": ["spice"],
+            "selection_rejected_reason": {"SPICE": 1},
+        }
+
+    monkeypatch.setattr(run.asyncio, "sleep", delay)
+    monkeypatch.setattr(run, "evaluate", fake)
+    await run.run(only={1, 3})
+    assert calls == [1, 3] and len(waits) == 1 and 25 < waits[0] <= 30
+    await run.run(resume=True)
+    assert calls == [1, 3]
+    monkeypatch.setenv("EVAL_RPD", "3")
+    await run.run(resume=True)
+    assert calls == [1, 3, 2]
+    result = tmp_path / "results"
+    assert len(list(result.glob("baseline-*/*.json"))) == 3
+    counts = json.loads(next(result.glob("*.counts.json")).read_text())
+    assert counts == {
+        "preference_miss": 3,
+        "violations": 0,
+        "selection_rejected_reason": {"SPICE": 3},
+    }

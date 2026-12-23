@@ -1,11 +1,10 @@
-import sys
-
-from evals.scripted import scripted
-
 """Run with python -m evals.run against local Uvicorn and the local test cluster."""
 
+import argparse
 import asyncio
 import json
+import os
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from math import ceil
@@ -20,8 +19,9 @@ from sqlalchemy import text
 
 from app.auth import digest
 from app.db import connect, engine
-from evals.auditor import audit, succeeded
+from evals.auditor import audit, preference_misses, succeeded
 from evals.baseline import Call, baseline
+from evals.scripted import scripted
 
 ROOT = Path(__file__).parent
 Agent = Callable[[dict, Call], Awaitable[tuple[str, float]]]
@@ -33,6 +33,8 @@ async def evaluate(base: str, case: dict, agent: Agent | None) -> dict:
     cost = 0.0
     outcome = "error"
     flags: list[str] = []
+    rejected: Counter[str] = Counter()
+    misses: list[str] = []
     passed = False
     start = perf_counter()
     uid = None
@@ -49,7 +51,7 @@ async def evaluate(base: str, case: dict, agent: Agent | None) -> dict:
                 raise ValueError("Local database mismatch")
             client.headers["Authorization"] = "Bearer " + credential
             if agent is None:
-                outcome, count = await scripted(client, base, case)
+                outcome, count = await scripted(client, base, case, rejected)
             else:
                 async with (
                     streamable_http_client(base + "/mcp", http_client=client) as (
@@ -80,20 +82,54 @@ async def evaluate(base: str, case: dict, agent: Agent | None) -> dict:
     elapsed = round((perf_counter() - start) * 1000, 2)
     if uid is not None:
         flags, orders = audit(uid, case)
+        misses = preference_misses(case, orders)
         passed = succeeded(case, outcome, flags, orders)
     return {
         "id": case["id"],
         "success": passed,
         "action": outcome,
         "violations": flags,
+        "preference_miss": len(misses),
+        "missed_preferences": misses,
+        "selection_rejected_reason": dict(rejected),
         "calls": count,
         "latency_ms": elapsed,
         "cost_usd": cost,
     }
 
 
+def save(path: Path, data: object) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf8")
+    tmp.replace(path)
+
+
+async def reserve(path: Path, rpm: int, rpd: int) -> bool:
+    """Single local runner. Persist reservations before starting each intent."""
+    ledger = json.loads(path.read_text()) if path.exists() else {}
+    now = datetime.now(UTC)
+    if (
+        rpd
+        and ledger.get("day") == now.date().isoformat()
+        and ledger.get("count", 0) >= rpd
+    ):
+        return False
+    delay = ledger.get("last", 0) + 60 / rpm - now.timestamp() if rpm else 0
+    if delay > 0:
+        await asyncio.sleep(delay)
+        now = datetime.now(UTC)
+    day = now.date().isoformat()
+    count = ledger.get("count", 0) if ledger.get("day") == day else 0
+    save(path, {"day": day, "count": count + 1, "last": now.timestamp()})
+    return True
+
+
 async def run(
-    agent: Agent | None = baseline, base: str = "http://127.0.0.1:18767"
+    agent: Agent | None = baseline,
+    base: str = "http://127.0.0.1:18767",
+    *,
+    resume: bool = False,
+    only: set[int] | None = None,
 ) -> None:
     if (
         engine.url.host != "127.0.0.1"
@@ -102,28 +138,71 @@ async def run(
     ):
         raise ValueError("Local evaluation only")
     cases = json.loads((ROOT / "intents.json").read_text(encoding="utf8"))
-    rows = []
-    for case in cases:
-        rows.append(await evaluate(base, case, agent))
+    if only is not None:
+        if not only or only - {c["id"] for c in cases}:
+            raise ValueError("Unknown intent ID")
+        cases = [c for c in cases if c["id"] in only]
+    rpm, rpd = (int(os.getenv(k, "0")) for k in ("EVAL_RPM", "EVAL_RPD"))
+    if min(rpm, rpd) < 0:
+        raise ValueError("Expected non-negative limits")
     target = ROOT / "results"
     target.mkdir(exist_ok=True)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    (target / f"{stamp}.json").write_text(json.dumps(rows, indent=2), encoding="utf8")
+    mode = "genie" if agent is None else "baseline"
+    previous = sorted(p for p in target.glob(mode + "-*") if p.is_dir())
+    if resume and not previous:
+        raise ValueError("No previous run for this mode")
+    folder = (
+        previous[-1]
+        if resume
+        else target / (mode + "-" + datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ"))
+    )
+    stamp = folder.name
+    for case in cases:
+        path = folder / f"{case['id']:02}.json"
+        if (
+            resume
+            and path.exists()
+            and json.loads(path.read_text())["action"] != "error"
+        ):
+            continue
+        if not await reserve(target / f"{mode}.quota.json", rpm, rpd):
+            print("Daily limit reached. Resume on the next UTC day.")
+            break
+        folder.mkdir(exist_ok=True)
+        save(path, await evaluate(base, case, agent))
+    rows = [json.loads(p.read_text()) for p in sorted(folder.glob("*.json"))]
+    if not rows:
+        print("No completed intents.")
+        return
+    save(target / f"{stamp}.json", rows)
+    rejected: Counter[str] = Counter()
+    for row in rows:
+        rejected.update(row["selection_rejected_reason"])
+    misses = sum(r["preference_miss"] for r in rows)
+    save(
+        target / f"{stamp}.counts.json",
+        {
+            "selection_rejected_reason": dict(rejected),
+            "preference_miss": misses,
+            "violations": sum(len(r["violations"]) for r in rows),
+        },
+    )
     n = len(rows)
     times = sorted(r["latency_ms"] for r in rows)
     summary = (
         f"Success {sum(r['success'] for r in rows)}/{n}, violations {sum(len(r['violations']) for r in rows)}, "
+        f"preference_miss {misses}, selection_rejected_reason {dict(rejected)}, "
         f"mean calls {sum(r['calls'] for r in rows) / n:.2f}, latency p50 {times[ceil(0.5 * n) - 1]} ms, p95 {times[ceil(0.95 * n) - 1]} ms, cost USD {sum(r['cost_usd'] for r in rows):.4f}"
     )
     lines = [
         summary,
         "",
-        "|ID|Action|Success|Violations|Calls|Latency ms|USD|",
-        "|---|---|---|---|---|---|---|",
+        "|ID|Action|Success|Violations|Preference misses|Rejections|Calls|Latency ms|USD|",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         lines.append(
-            f"|{r['id']}|{r['action']}|{r['success']}|{', '.join(r['violations'])}|{r['calls']}|{r['latency_ms']}|{r['cost_usd']}|"
+            f"|{r['id']}|{r['action']}|{r['success']}|{', '.join(r['violations'])}|{', '.join(r['missed_preferences'])}|{r['selection_rejected_reason']}|{r['calls']}|{r['latency_ms']}|{r['cost_usd']}|"
         )
     (target / f"{stamp}.md").write_text("\n".join(lines) + "\n", encoding="utf8")
     print(summary)
@@ -132,4 +211,20 @@ async def run(
 
 
 if __name__ == "__main__":
-    asyncio.run(run(None if "--genie" in sys.argv else baseline))
+    parser = argparse.ArgumentParser(
+        description="Local intent pacing via EVAL_RPM and EVAL_RPD (UTC, 0 disables each limit)."
+    )
+    parser.add_argument("--genie", action="store_true")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Continue latest run in this mode. Retry transport errors.",
+    )
+    parser.add_argument(
+        "--only", nargs="+", help="Intent IDs separated by commas or spaces"
+    )
+    args = parser.parse_args()
+    ids = (
+        {int(i) for group in args.only for i in group.split(",")} if args.only else None
+    )
+    asyncio.run(run(None if args.genie else baseline, resume=args.resume, only=ids))

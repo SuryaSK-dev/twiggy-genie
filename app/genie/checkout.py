@@ -15,7 +15,7 @@ EDGES = {
     "PREVIEW_SHOWN": {"AWAITING_CONSENT"},
     "AWAITING_CONSENT": {"HIGH_VALUE_AWAITING_AMOUNT", "PLACED"},
     "HIGH_VALUE_AWAITING_AMOUNT": {"PLACED"},
-    "PLACED": {"CANCEL_PENDING"},
+    "PLACED": {"BROWSING", "CANCEL_PENDING"},
     "CANCEL_PENDING": {"BROWSING"},
 }
 locks = [asyncio.Lock() for _ in range(64)]
@@ -67,13 +67,21 @@ def state(uid: UUID, action: str = "read", cid: UUID | None = None) -> dict:
             )
         if current == "CANCEL_PENDING" and deadline > now and action != "preview":
             return save(current, pending, deadline)
-        if pending and action != "preview":
+        # A retry can recover an already committed result without touching a newer cart.
+        if action == "read" and cid is not None:
             order = query(
                 "SELECT id FROM orders WHERE user_id=:u AND confirmation_id=:id",
-                id=pending,
+                id=cid,
             ).scalar()
-            if order and (not active or cid == pending):
-                return {**save("PLACED", pending), "order_id": order}
+            if order:
+                if pending == cid:
+                    save(transition("PLACED", "BROWSING"))
+                return {
+                    "state": "PLACED",
+                    "confirmation_id": cid,
+                    "expires_at": None,
+                    "order_id": order,
+                }
         latest = (
             query("""SELECT q.id,q.expires_at,q.total_paise,q.requires_extra_confirmation
             FROM order_confirmations q JOIN carts a ON a.id=q.cart_id AND a.user_id=q.user_id

@@ -170,3 +170,41 @@ async def test_pasted_id_and_stream(genie, account, monkeypatch):
             assert not db.scalar(
                 text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": uid}
             )
+
+
+@pytest.mark.anyio
+async def test_two_orders_same_session(genie, account):
+    credential, uid = account()
+    ids = set()
+    async with client(genie, credential) as c:
+        for _ in range(2):
+            await send(c, "add D0618")
+            cid = (await send(c, "checkout"))["preview"]["confirmation_id"]
+            result = (await approve(c, cid)).raise_for_status().json()
+            assert result["state"] == "PLACED"
+            ids.add(result["order_id"])
+            state = (await c.get("/api/genie/state")).json()
+            assert state["state"] == "BROWSING" and state["confirmation_id"] is None
+        assert len(ids) == 2
+        with connect() as db:
+            assert {
+                str(v)
+                for v in db.scalars(
+                    text("SELECT id FROM orders WHERE user_id=:u"), {"u": uid}
+                )
+            } == ids
+
+
+@pytest.mark.anyio
+async def test_old_retry_preserves_next_preview(genie, account):
+    credential, _ = account()
+    async with client(genie, credential) as c:
+        await send(c, "add D0618")
+        old = (await send(c, "checkout"))["preview"]["confirmation_id"]
+        first = (await approve(c, old)).json()
+        await send(c, "add D0618")
+        new = (await send(c, "checkout"))["preview"]["confirmation_id"]
+        assert (await approve(c, old)).json()["order_id"] == first["order_id"]
+        state = (await c.get("/api/genie/state")).json()
+        assert state["state"] == "AWAITING_CONSENT" and state["confirmation_id"] == new
+        assert (await approve(c, new)).json()["order_id"] != first["order_id"]

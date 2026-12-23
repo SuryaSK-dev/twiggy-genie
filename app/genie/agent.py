@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 from contextlib import asynccontextmanager
@@ -9,8 +10,9 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from app.domain import DomainError
+from app.genie.context import compact
 from app.genie.llm import Model
-from app.genie.selection import selection
+from app.genie.selection import Selection, selection
 
 ALLOW = {"search_restaurants", "get_menu", "view_cart", "add_to_cart", "track_order"}
 HARNESS = {"request_checkout", "request_cancel"}
@@ -118,6 +120,7 @@ async def turn(
     preferences: list[str],
 ):
     history: list[dict] = [{"preferences": preferences}] if preferences else []
+    observed: list[dict] = []
     restaurants: dict[str, dict] = {}
     menus: dict[str, tuple[str, dict]] = {}
     used = 0
@@ -197,7 +200,8 @@ async def turn(
                     yield "token", {"text": "Which order ID do you mean?"}
                     break
                 args = {"order_id": match[2]}
-            ask = question(message, name, args, history)
+            ask = question(message, name, args, observed)
+            reason = "UNVERIFIED_DISH"
             explanation = ""
             dish_id = args.get("dish_id")
             if (
@@ -222,14 +226,25 @@ async def turn(
                         cart["total_paise"],
                     )
                 except DomainError:
-                    why = ""
+                    why = Selection(reason="CART_UNAVAILABLE")
                 if why:
                     ask = ""
-                    explanation = f"Added {qty} × {dish['name']} because it {why}."
+                    explanation = (
+                        f"Added {qty} × {dish['name']} because it {why.explanation}."
+                    )
                 else:
+                    reason = why.reason
                     ask = "I couldn't verify this choice against your request. Which alternative would you like?"
             if ask:
+                if name == "add_to_cart":
+                    logging.getLogger(__name__).info(
+                        "selection_rejected_reason=%s",
+                        reason,
+                        extra={"selection_rejected_reason": reason},
+                    )
                 yield "token", {"text": ask}
+                if name == "add_to_cart":
+                    yield "selection_rejected_reason", {"reason": reason}
                 break
             yield "tool_call", {"name": name}
             if name in HARNESS:
@@ -288,19 +303,8 @@ async def turn(
                 if explanation:
                     yield "token", {"text": explanation}
                 break
-            history.append(
-                {
-                    "tool": name,
-                    "data": {
-                        k: v[:25]
-                        if k == "dishes"
-                        else v[:8]
-                        if isinstance(v, list)
-                        else v
-                        for k, v in data.items()
-                    },
-                }
-            )
+            observed.append({"tool": name, "data": data})
+            history.append({"tool": name, "data": compact(data)})
         else:
             yield (
                 "error",

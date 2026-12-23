@@ -59,6 +59,10 @@ class Eligible(BaseModel):
 
 
 class Match(BaseModel):
+    veg_type: str
+    spice_level: int
+    allergens: list[str]
+    eta_minutes: int
     id: str
     name: str
     price_paise: int

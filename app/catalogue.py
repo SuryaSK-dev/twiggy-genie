@@ -155,6 +155,10 @@ def catalogue_for(
                         "id": d["id"],
                         "name": d["name"],
                         "price_paise": d["price_paise"],
+                        "veg_type": d["veg_type"],
+                        "spice_level": d["spice_level"],
+                        "allergens": d["allergens"],
+                        "eta_minutes": minutes,
                         "eligible": not issue,
                         "reason": issue.code if issue else None,
                     }

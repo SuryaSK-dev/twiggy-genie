@@ -13,7 +13,7 @@ def test_edges():
         "PREVIEW_SHOWN": ["AWAITING_CONSENT"],
         "AWAITING_CONSENT": ["PLACED", "HIGH_VALUE_AWAITING_AMOUNT"],
         "HIGH_VALUE_AWAITING_AMOUNT": ["PLACED"],
-        "PLACED": ["CANCEL_PENDING"],
+        "PLACED": ["BROWSING", "CANCEL_PENDING"],
         "CANCEL_PENDING": ["BROWSING"],
     }
     assert set(legal) == set(EDGES)

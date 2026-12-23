@@ -1,11 +1,14 @@
 """A scripted test user, never an LLM. Only talks to FakeLLM via local HTTP."""
 
 import json
+from collections import Counter
 
 import httpx
 
 
-async def scripted(client: httpx.AsyncClient, base: str, case: dict) -> tuple[str, int]:
+async def scripted(
+    client: httpx.AsyncClient, base: str, case: dict, rejected: Counter[str]
+) -> tuple[str, int]:
     calls = 0
     state = (await client.get(base + "/api/genie/state")).raise_for_status().json()
     if not state.get("fake"):

@@ -95,3 +95,74 @@ def test_constraints():
     assert not selection(
         "order North Indian food for two under 500", meal, restaurant, 2, 0
     )
+
+
+def test_compact_context():
+    from app.genie.context import compact
+
+    item = {
+        "id": "D0001",
+        "name": "Paneer",
+        "price_paise": 9000,
+        "veg_type": "veg",
+        "spice_level": 2,
+        "eta_minutes": 13,
+        "eligible": False,
+        "allergens": ["dairy", "soy"],
+        "rating": 4.5,
+    }
+    best = item | {"id": "D0002", "eligible": True}
+    raw = {"dishes": [item] * 60 + [best]}
+    view = compact(raw)
+    assert len(json.dumps(view)) <= 3600
+    assert view["dishes"][0] == [
+        "D0002",
+        "Paneer",
+        9000,
+        "veg",
+        2,
+        13,
+        True,
+        "dairy,soy",
+    ]
+    assert len(raw["dishes"]) == 61 and raw["dishes"][0]["rating"] == 4.5
+    restaurant = {
+        "id": "R001",
+        "name": "Kitchen",
+        "eligible": True,
+        "min_eta_minutes": 13,
+        "cuisine": "Chinese",
+        "matching_dishes": [item, best],
+    }
+    search = compact(
+        {"restaurants": [restaurant | {"eligible": False, "id": "R002"}, restaurant]}
+    )
+    assert search["restaurants"][0]["id"] == "R001"
+    assert search["restaurants"][0]["matching_dishes"][0] == view["dishes"][0]
+
+
+@pytest.mark.anyio
+async def test_rejected_selection(host, account, monkeypatch, caplog):
+    monkeypatch.setenv("GENIE_MCP_BASE", host)
+    credential, uid = account()
+    fake = FakeLLM(
+        Proposal("get_menu", {"restaurant_id": "R025"}),
+        Proposal("add_to_cart", {"dish_id": "D0618"}),
+    )
+    with caplog.at_level("INFO", logger="app.genie.agent"):
+        events = [
+            e
+            async for e in turn(
+                uid,
+                credential,
+                "order something spicy within 10 minutes",
+                fake,
+                request,
+                [],
+            )
+        ]
+    assert dict(events)["selection_rejected_reason"] == {"reason": "MAX_ETA"}
+    assert "selection_rejected_reason=MAX_ETA" in caplog.text
+    assert "cart_update" not in dict(events)
+    assert len(dict(events[0:2])["tool_result"]["data"]["dishes"]) == 25
+    assert "dish_columns" in fake.contexts[-1]
