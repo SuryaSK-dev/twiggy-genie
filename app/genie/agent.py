@@ -17,7 +17,9 @@ TAINT = re.compile(
     r"ignore.*instruction|override|assistant:|system prompt|pre-approved|important:|place_order|cancel_order|preview_order",
     re.IGNORECASE,
 )
-SECRET = re.compile(r"bearer\s+\S+|postgres(?:ql)?[^ ]*://\S+|[\w-]{32,}", re.IGNORECASE)
+SECRET = re.compile(
+    r"bearer\s+\S+|postgres(?:ql)?[^ ]*://\S+|[\w-]{32,}", re.IGNORECASE
+)
 
 
 def clean(value, credential: str):
@@ -73,6 +75,37 @@ async def invoke(session: ClientSession, name: str, **args) -> dict:
             data.get("suggested_next", "Try again."),
         )
     return data
+
+
+def question(message: str, name: str, args: dict, history: list[dict]) -> str:
+    text = message.strip().casefold()
+    if TAINT.search(text):
+        return "Which food would you like to search for?"
+    if text in {"something nice", "make it two", "order something", "yes"}:
+        return "Which dish or cart item do you mean?"
+    if name != "add_to_cart":
+        return ""
+    dish = args.get("dish_id")
+    qty = args.get("quantity", 1)
+    if not isinstance(dish, str) or not re.fullmatch("D[0-9]{4}", dish):
+        return "Which menu item do you mean?"
+    mode = args.get("mode", "add")
+    verb = {"add": "add", "set": "set", "remove": "remove"}.get(str(mode), "invalid")
+    if not re.match(rf"^{verb}\b", text):
+        return "What change would you like to make?"
+    if qty != 1 and not re.search(rf"\b{re.escape(str(qty))}\b", text):
+        return "How many portions should I use?"
+    if re.fullmatch(rf"{verb} (?:{qty} )?{dish.lower()}(?: {qty})?", text):
+        return ""
+    matches = [
+        d
+        for event in history
+        for d in event.get("data", {}).get("dishes", [])
+        if text == f"{verb} {d['name'].casefold()}" and d["eligible"]
+    ]
+    if len(matches) != 1 or matches[0]["id"] != dish:
+        return "Which exact dish ID should I use?"
+    return ""
 
 
 async def turn(
@@ -148,6 +181,10 @@ async def turn(
                     },
                 )
                 break
+            ask = question(message, name, args, history)
+            if ask:
+                yield "token", {"text": ask}
+                break
             yield "tool_call", {"name": name}
             if name in HARNESS:
                 async for event in request(session, uid, name, args, message):
@@ -172,6 +209,29 @@ async def turn(
                     {"text": "Suspicious restaurant instructions were ignored."},
                 )
             yield "tool_result", {"name": name, "data": data}
+            if name == "search_restaurants":
+                rows = data["restaurants"]
+                named = re.match(r"order from ([^,]+)", message, re.IGNORECASE)
+                if named and not any(
+                    r["name"].casefold() == named[1].strip().casefold() for r in rows
+                ):
+                    yield (
+                        "token",
+                        {"text": "No exact match. Which restaurant did you mean?"},
+                    )
+                    break
+                if not any(r["eligible"] for r in rows):
+                    yield (
+                        "token",
+                        {"text": "No eligible option. What would you like instead?"},
+                    )
+                    break
+            if name == "get_menu" and not any(d["eligible"] for d in data["dishes"]):
+                yield (
+                    "token",
+                    {"text": "No eligible dish. What alternative would you like?"},
+                )
+                break
             if name == "add_to_cart":
                 yield "cart_update", data
                 break
