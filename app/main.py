@@ -11,6 +11,7 @@ from app.auth import router
 from app.cart_api import router as cart_router
 from app.db import connect
 from app.domain import DomainError
+from app.genie.api import router as genie_router
 from app.spike import gated, lifespan
 
 app = FastAPI(title="Twiggy Commerce", lifespan=lifespan)
@@ -85,3 +86,6 @@ app.include_router(catalogue_router)
 @app.exception_handler(DomainError)
 async def domain_failure(request: Request, exc: DomainError) -> JSONResponse:
     return JSONResponse(status_code=400, content=asdict(exc.failure))
+
+
+app.include_router(genie_router)

@@ -1,0 +1,125 @@
+import asyncio
+import json
+
+import httpx
+import pytest
+from sqlalchemy import text
+
+from app.db import connect
+from app.genie.agent import channel, invoke
+
+
+async def send(client, message):
+    response = await client.post("/api/genie/chat", json={"message": message})
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = [
+        (chunk.splitlines()[0][7:], json.loads(chunk.splitlines()[1][6:]))
+        for chunk in response.text.split("\n\n")
+        if chunk.startswith("event:")
+    ]
+    assert events[-1][0] == "done" and "error" not in dict(events)
+    return dict(events)
+
+
+@pytest.fixture
+def genie(host, monkeypatch):
+    monkeypatch.setenv("GENIE_MCP_BASE", host)
+    monkeypatch.setenv("GENIE_PROVIDER", "fake")
+    return host
+
+
+def client(host, credential):
+    return httpx.AsyncClient(
+        base_url=host, headers={"Authorization": "Bearer " + credential}, timeout=30
+    )
+
+
+async def approve(c, cid, **extra):
+    return await c.post(
+        "/api/genie/consent",
+        json={"decision": "approve", "confirmation_id": cid, **extra},
+    )
+
+
+@pytest.mark.anyio
+async def test_consent(genie, account):
+    a, uid = account()
+    b, _ = account()
+    async with client(genie, a) as c, client(genie, b) as other:
+        await send(c, "add 8 D0618")
+        assert (await c.get("/api/genie/state")).json()["state"] == "CART_READY"
+        cid = (await send(c, "checkout"))["preview"]["confirmation_id"]
+        assert (await approve(other, cid)).status_code == 400
+        await send(c, "yes")
+        assert (await approve(c, cid, acknowledge_total_paise=217600)).json()[
+            "state"
+        ] == "HIGH_VALUE_AWAITING_AMOUNT"
+        assert (
+            await approve(c, cid, acknowledge_total_paise=217599)
+        ).status_code == 400
+        with connect() as db:
+            assert not db.scalar(
+                text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": uid}
+            )
+        x, y = await asyncio.gather(
+            *(approve(c, cid, acknowledge_total_paise=217600) for _ in range(2))
+        )
+        oid = x.json()["order_id"]
+        assert oid == y.json()["order_id"]
+        with connect() as db, db.begin():
+            assert (
+                db.scalar(
+                    text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": uid}
+                )
+                == 1
+            )
+            db.execute(
+                text(
+                    "UPDATE genie_sessions SET state='HIGH_VALUE_AWAITING_AMOUNT' WHERE user_id=:u"
+                ),
+                {"u": uid},
+            )
+        assert (await approve(c, cid, acknowledge_total_paise=217600)).json()[
+            "order_id"
+        ] == oid
+        assert (await send(c, "cancel " + oid))["awaiting_consent"][
+            "state"
+        ] == "CANCEL_PENDING"
+        assert (await send(c, "track " + oid))["order_update"]["status"] == "PLACED"
+        assert (await approve(c, oid, decision="cancel")).json()[
+            "status"
+        ] == "CANCELLED"
+
+
+@pytest.mark.anyio
+async def test_reset(genie, account):
+    a, uid = account()
+    async with client(genie, a) as c:
+        await send(c, "add D0618")
+        for path in ["agent", "rest", "direct", "new", "expiry", "decline"]:
+            cid = (await send(c, "checkout"))["preview"]["confirmation_id"]
+            if path == "agent":
+                await send(c, "add D0618")
+            elif path == "rest":
+                await c.patch("/api/cart/items/D0618", json={"quantity": 1})
+            elif path == "direct":
+                async with channel(a) as session:
+                    await invoke(session, "add_to_cart", dish_id="D0618")
+            elif path == "new":
+                async with channel(a) as session:
+                    await invoke(session, "preview_order")
+            elif path == "decline":
+                await approve(c, cid, decision="decline")
+            else:
+                with connect() as db, db.begin():
+                    db.execute(
+                        text(
+                            "UPDATE order_confirmations SET created_at=now()-interval '6 minutes',expires_at=now()-interval '1 minute' WHERE user_id=:u"
+                        ),
+                        {"u": uid},
+                    )
+            assert (await approve(c, cid)).status_code == 400
+        with connect() as db:
+            assert not db.scalar(
+                text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": uid}
+            )

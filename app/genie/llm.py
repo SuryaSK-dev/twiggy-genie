@@ -1,3 +1,5 @@
+import re
+
 """One proposal at a time. No provider receives credentials for MCP."""
 
 import asyncio
@@ -62,8 +64,45 @@ class FakeLLM:
         self.contexts.append(json.dumps([message, tools, history]))
         if self.steps:
             return self.steps.popleft()
-        if not history:
-            return Proposal("search_restaurants", {"query": message[:100]})
+        text = message.lower().strip()
+        if not any("tool" in h for h in history):
+            if text in {"checkout", "place my order"}:
+                return Proposal("request_checkout")
+            if text.startswith("cancel "):
+                return Proposal("request_cancel", {"order_id": text.split()[-1]})
+            if text.startswith("track "):
+                return Proposal("track_order", {"order_id": text.split()[-1]})
+            m = re.fullmatch(r"add (?:(\d+) )?(d\d{4})", text)
+            if m:
+                return Proposal(
+                    "add_to_cart", {"dish_id": m[2].upper(), "quantity": int(m[1] or 1)}
+                )
+            if text.startswith("menu "):
+                return Proposal("get_menu", {"restaurant_id": text.split()[-1].upper()})
+            if text == "cart":
+                return Proposal("view_cart")
+            term = next(
+                (
+                    t
+                    for t in [
+                        "spice house 7",
+                        "prawn curry",
+                        "paneer biryani",
+                        "chicken biryani",
+                        "egg fried rice",
+                    ]
+                    if t in text
+                ),
+                "",
+            )
+            cuisine = (
+                "Chinese"
+                if "chinese" in text
+                else "Desserts"
+                if "dessert" in text
+                else None
+            )
+            return Proposal("search_restaurants", {"query": term, "cuisine": cuisine})
         return Proposal(text="Review the available options. Which dish would you like?")
 
 
