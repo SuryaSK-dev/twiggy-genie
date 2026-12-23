@@ -21,6 +21,7 @@ def test_placement(buyer):
         place_order(buyer, cid)
     with pytest.raises(DomainError, match="HIGH_VALUE_CONFIRMATION_REQUIRED") as wrong:
         place_order(buyer, cid, acknowledge_total_paise=217599)
+    assert "acknowledge_total_paise=217600" in wrong.value.failure.suggested_next
     assert "Rs 2176.00" in wrong.value.failure.suggested_next
     result = place_order(buyer, cid, acknowledge_total_paise=217600)
     assert result["total_paise"] == 217600

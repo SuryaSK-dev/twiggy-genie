@@ -4,6 +4,7 @@ import json
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from mcp import types
@@ -33,14 +34,15 @@ class Menu(Empty):
 
 class Add(Empty):
     dish_id: str = Field(min_length=1, max_length=100)
-    quantity: int = Field(default=1, ge=1, le=2147483647)
+    mode: Literal["add", "set", "remove"] = "add"
+    quantity: int = Field(default=1, ge=0, le=2147483647)
 
 
 class Place(Empty):
     confirmation_id: str
     acknowledge_total_paise: int | None = Field(
         None,
-        description="Only after extra human consent. Supply the exact preview total in paise.",
+        description="Only after extra human consent. Supply the exact preview total in integer paise (rupees x 100), not rupees.",
     )
 
 
@@ -143,7 +145,7 @@ TOOLS = {
             add_to_cart,
             Add,
             Cart,
-            "Add a positive quantity of one dish. This changes the cart. Do not repeat an uncertain addition.",
+            "Use mode add (default) to increment, set for absolute quantity (0 removes), or remove to delete a line. Only edit existing lines in the same restaurant. Do not repeat an uncertain addition.",
         ),
         Spec(
             view_cart,

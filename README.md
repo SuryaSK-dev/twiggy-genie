@@ -31,5 +31,5 @@ Use Neon Free PostgreSQL and a Render Free Web Service. Free services may sleep.
 
 ## Ordering
 Display the entire preview to the human and wait for explicit approval. Above Rs 2,000, ask for a second approval of the exact total and pass total_paise as acknowledge_total_paise. Retry an uncertain placement with the same confirmation ID. A fresh preview cannot authorize a second purchase of a checked-out cart.
-The UI edits quantities with PATCH /api/cart/items/{dish_id} and a JSON quantity. DELETE that item or DELETE /api/cart to clear. These operations are REST-only.
+The UI edits quantities with PATCH /api/cart/items/{dish_id} and a JSON quantity. DELETE that item or DELETE /api/cart to clear. MCP add_to_cart supports mode add (default increment), set (absolute quantity, zero removes), and remove (delete the existing line). Clear remains REST-only. Acknowledge totals in integer paise, for example acknowledge_total_paise=217600 for Rs 2176.
 Run `python scripts/smoke_flow.py BASE_URL` only against a simulator. This creates an evaluation identity and places, tracks and cancels one simulated order.

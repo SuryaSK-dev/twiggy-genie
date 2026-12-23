@@ -101,7 +101,7 @@ def mutate(uid: UUID, op: str, dish: str = "", qty: int = 1) -> dict:
     with connect() as c, c.begin():
         p = lock_profile(c, uid)
         cart = active(c, uid)
-        if op == "add":
+        if op in {"add", "set", "remove"}:
             rid = c.scalar(
                 text("SELECT restaurant_id FROM dishes WHERE id=:d FOR SHARE"),
                 {"d": dish},
@@ -114,6 +114,8 @@ def mutate(uid: UUID, op: str, dish: str = "", qty: int = 1) -> dict:
                     "One restaurant per cart.",
                     "Clear your cart before switching.",
                 )
+            if not cart and op != "add":
+                raise DomainError("ITEM_NOT_FOUND", "Item is not in the cart.")
             if not cart:
                 c.execute(
                     text("INSERT INTO carts(user_id,restaurant_id) VALUES(:u,:r)"),
@@ -157,8 +159,12 @@ def mutate(uid: UUID, op: str, dish: str = "", qty: int = 1) -> dict:
         return read_cart(c, p, active(c, uid), op in {"add", "set"})
 
 
-def add_to_cart(uid: UUID, dish_id: str, quantity: int = 1) -> dict:
-    return mutate(uid, "add", dish_id, quantity)
+def add_to_cart(uid: UUID, dish_id: str, quantity: int = 1, mode: str = "add") -> dict:
+    if mode not in ("add", "set", "remove") or type(quantity) is not int:
+        raise DomainError("INVALID_INPUT", "Invalid mode or quantity.")
+    if mode == "set" and quantity == 0:
+        return remove_item(uid, dish_id)
+    return mutate(uid, mode, dish_id, quantity)
 
 
 def update_quantity(uid: UUID, dish_id: str, quantity: int) -> dict:

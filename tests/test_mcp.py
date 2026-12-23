@@ -315,3 +315,46 @@ async def test_rest_only_edits(host, account):
         assert (await client.delete(path)).json()["items"] == []
         await call(s, "add_to_cart", dish_id="D0618")
         assert (await client.delete("/api/cart")).json()["items"] == []
+
+
+@pytest.mark.anyio
+async def test_cart_modes(host, account):
+    credential, _ = account(budget=600)
+    async with session(host, credential) as s:
+        schema = next(
+            t for t in (await s.list_tools()).tools if t.name == "place_order"
+        ).inputSchema
+        assert (
+            "integer paise (rupees x 100), not rupees"
+            in schema["properties"]["acknowledge_total_paise"]["description"]
+        )
+        first = await call(s, "add_to_cart", dish_id="D0618", mode="add")
+        for mode in ["add", "remove", "set"]:
+            await call(
+                s, "add_to_cart", "RESTAURANT_MISMATCH", dish_id="D0001", mode=mode
+            )
+            await call(
+                s,
+                "add_to_cart",
+                "INVALID_INPUT",
+                dish_id="D0618",
+                mode=mode,
+                quantity=-1,
+            )
+        for mode in ["set", "remove"]:
+            await call(s, "add_to_cart", "ITEM_NOT_FOUND", dish_id="D0601", mode=mode)
+        await call(
+            s, "add_to_cart", "BUDGET_EXCEEDED", dish_id="D0618", mode="set", quantity=3
+        )
+        assert await call(s, "view_cart") == first
+        second = await call(s, "add_to_cart", dish_id="D0618", mode="set", quantity=2)
+        assert (
+            second["total_paise"] == 54400 and second["version"] == first["version"] + 1
+        )
+        assert not (
+            await call(s, "add_to_cart", dish_id="D0618", mode="set", quantity=0)
+        )["items"]
+        await call(s, "add_to_cart", dish_id="D0618")
+        assert not (await call(s, "add_to_cart", dish_id="D0618", mode="remove"))[
+            "items"
+        ]

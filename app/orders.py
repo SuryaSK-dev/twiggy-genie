@@ -75,7 +75,7 @@ def place_order(
             raise DomainError(
                 "HIGH_VALUE_CONFIRMATION_REQUIRED",
                 "Total exceeds Rs 2000.",
-                f"Ask the user to confirm the total of Rs {q['total_paise'] // 100}.{q['total_paise'] % 100:02d}, then call place_order again with that amount.",
+                f"Ask the user to confirm the total of Rs {q['total_paise'] // 100}.{q['total_paise'] % 100:02d}, then call place_order again with acknowledge_total_paise={q['total_paise']}.",
             )
         taken = c.scalar(
             text("""UPDATE order_confirmations SET consumed_at=:now
