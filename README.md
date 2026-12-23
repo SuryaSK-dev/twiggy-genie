@@ -1,9 +1,21 @@
 # Twiggy Genie
-Local development only. Python 3.12, PostgreSQL 16. Install requirements.txt, set DATABASE_URL (postgresql+psycopg), and put the verified ZIP in data/raw/twiggy_genie_v1.zip per DATASET.md.
+Local setup. Python 3.12, PostgreSQL 16. Install requirements.txt, set DATABASE_URL (postgresql+psycopg), and put the verified ZIP in data/raw/twiggy_genie_v1.zip per DATASET.md.
 Run alembic upgrade head, python -m app.seed, then uvicorn app.main:app. Use a dedicated seeded test database for python -m pytest.
-POST /api/eval/token with {"diet":"veg","city":"Bengaluru","allergens":[],"budget":500}. Send the returned token as Authorization: Bearer <token> to /api/restaurants or MCP Inspector at http://127.0.0.1:8000/mcp (Streamable HTTP). Only check_connection is exposed through MCP. No live URL or agent evals yet.
+POST /api/eval/token with {"diet":"veg","city":"Bengaluru","allergens":[],"budget":500}. Send the returned token as Authorization: Bearer <token> to /api/restaurants or MCP Inspector at http://127.0.0.1:8000/mcp (Streamable HTTP). Only check_connection is exposed through MCP. Agent evaluations are pending.
 
 ## Deploy (free tier)
+
+[Live API](https://twiggy-genie-68eb.onrender.com/docs) · [MCP endpoint](https://twiggy-genie-68eb.onrender.com/mcp)
+
+Request a fresh test token in PowerShell. Keep it in memory and pass it as a Bearer credential.
+
+```powershell
+$base = "https://twiggy-genie-68eb.onrender.com"
+$body = @{diet="veg"; city="Bengaluru"; allergens=@("peanut"); budget=500} | ConvertTo-Json
+$session = Invoke-RestMethod "$base/api/eval/token" -Method Post -ContentType application/json -Body $body
+$headers = @{Authorization="Bearer $($session.token)"}
+Invoke-RestMethod "$base/api/restaurants" -Headers $headers
+```
 
 Use Neon Free PostgreSQL and a Render Free Web Service. Free services may sleep. Monitor availability without assuming continuous uptime.
 
@@ -16,4 +28,3 @@ Use Neon Free PostgreSQL and a Render Free Web Service. Free services may sleep.
    Set PYTHON_VERSION=3.12.10 and DATABASE_URL. Render supplies PORT and RENDER_EXTERNAL_HOSTNAME. The latter adds the exact public host to MCP's allowlist. POSTGRES_PASSWORD is local Compose only. No model keys are used yet.
 4. Run `python scripts/smoke_public.py https://YOUR-SERVICE.onrender.com`. Each run creates a fresh eval account. Expect seven PASS lines. Use Inspector with Streamable HTTP, /mcp and a fresh bearer as above. Never publish tokens.
 5. An optional free HTTP monitor can check /ping every five minutes. It does not query Neon or verify database readiness. Use /health for a DB check. Allow for cold starts and provider quotas.
-
