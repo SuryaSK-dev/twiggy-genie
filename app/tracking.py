@@ -1,3 +1,4 @@
+from math import ceil
 from uuid import UUID
 
 from sqlalchemy import text
@@ -56,7 +57,23 @@ def _status(uid: UUID, order_id: UUID | str, clock: Clock, cancel: bool) -> dict
                 {**args, "now": now},
             )
             status = "CANCELLED"
-        return {"order_id": oid, "status": status}
+        delivery = row["eta_minutes"] * 60
+        boundary = {
+            "PLACED": 120,
+            "ACCEPTED": 360,
+            "PREPARING": (360 + delivery) / 2,
+            "OUT_FOR_DELIVERY": delivery,
+        }.get(status)
+        return {
+            "order_id": oid,
+            "status": status,
+            "placed_at": row["placed_at"],
+            "eta_minutes": row["eta_minutes"],
+            "can_cancel": status in {"PLACED", "ACCEPTED"},
+            "minutes_to_next_stage": None
+            if boundary is None
+            else ceil((boundary - elapsed) / 60),
+        }
 
 
 def track_order(uid: UUID, order_id: UUID | str, *, clock: Clock = now_ist) -> dict:

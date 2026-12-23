@@ -64,6 +64,15 @@ def test_lifecycle(buyer):
         assert view_cart(other) == {"items": [], "total_paise": 0}
         order = place_order(buyer, cid)
         oid = order["order_id"]
+        for sec, remaining in [(0, 2), (121, 4), (360, 11), (990, 11), (1620, None)]:
+            state = track_order(
+                buyer,
+                oid,
+                clock=lambda t=sec: order["placed_at"] + timedelta(seconds=t),
+            )
+            assert state["minutes_to_next_stage"] == remaining and state[
+                "can_cancel"
+            ] == (sec < 360)
         for op in (track_order, cancel_order):
             with pytest.raises(DomainError) as hidden:
                 op(other, oid)

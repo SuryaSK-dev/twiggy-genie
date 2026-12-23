@@ -21,11 +21,11 @@ from app.tracking import cancel_order, track_order
 
 
 class Empty(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="ignore", strict=True)
 
 
 class Search(Filters):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="ignore", strict=True)
 
 
 class Menu(Empty):
@@ -58,7 +58,16 @@ class Eligible(BaseModel):
     reason: str | None
 
 
+class Match(BaseModel):
+    id: str
+    name: str
+    price_paise: int
+    eligible: bool
+    reason: str | None
+
+
 class Restaurant(Eligible):
+    matching_dishes: list[Match]
     cuisine: str
     suspicious_description: bool
     min_eta_minutes: int
@@ -105,12 +114,18 @@ class Preview(Cart):
 
 
 class Placed(BaseModel):
+    status: str
+    eta_minutes: int
     order_id: UUID
     placed_at: datetime
     total_paise: int
 
 
 class Status(BaseModel):
+    placed_at: datetime
+    eta_minutes: int
+    can_cancel: bool
+    minutes_to_next_stage: int | None
     order_id: UUID
     status: str
 
@@ -131,7 +146,7 @@ TOOLS = {
             search_restaurants,
             Search,
             Restaurants,
-            "Search your city. Prices are in paise. Check eligible and reason before suggesting a restaurant.",
+            "Search by restaurant, cuisine or dish using query. Optional city defaults to your profile. Remote city search is for browsing only. Prices are in paise. Check eligible and reason before suggesting a restaurant.",
             True,
         ),
         Spec(
@@ -216,6 +231,15 @@ def install(server: FastMCP) -> None:
             if spec is None:
                 raise DomainError(
                     "UNKNOWN_TOOL", "Unknown tool.", "List available tools."
+                )
+            blocked = {"userid", "uid", "user", "token", "clock", "now"}
+            if not spec.read:
+                blocked.update({"price", "pricepaise"})
+            if any(k.lower().replace("_", "") in blocked for k in arguments):
+                raise DomainError(
+                    "INVALID_INPUT",
+                    "Reserved tool argument.",
+                    "Use only documented arguments.",
                 )
             try:
                 params = spec.args.model_validate(arguments).model_dump()

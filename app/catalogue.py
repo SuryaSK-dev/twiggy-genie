@@ -14,6 +14,8 @@ router = APIRouter(prefix="/api")
 
 
 class Filters(BaseModel):
+    query: str | None = Field(None, max_length=100)
+    city: str | None = Field(None, max_length=100)
     cuisine: str | None = None
     veg: bool = False
     max_price_paise: int | None = Field(None, ge=0)
@@ -31,11 +33,25 @@ def catalogue_for(
     include_blocked: bool = False,
 ) -> list[dict]:
     with connect() as c:
-        p = (
+        p = dict(
             c.execute(text("SELECT * FROM profiles WHERE user_id=:uid"), {"uid": uid})
             .mappings()
             .one()
         )
+        if f.city is not None and not restaurant_id:
+            target = c.execute(
+                text(
+                    "SELECT city,avg(latitude),avg(longitude) FROM restaurants WHERE lower(city)=lower(:city) GROUP BY city"
+                ),
+                {"city": f.city.strip()},
+            ).first()
+            if not target:
+                raise DomainError(
+                    "UNKNOWN_CITY", "Unknown city.", "Choose a supported city."
+                )
+            if target[0] != p["city"]:
+                p = dict(p, city=target[0], latitude=target[1], longitude=target[2])
+        term = (f.query or "").strip().casefold()
         unknown = set(p["allergens"]) - ALLERGENS
         if unknown and not include_blocked:
             raise DomainError(
@@ -74,6 +90,13 @@ def catalogue_for(
         cap = min(cap, f.max_price_paise)
     for row in rows:
         d = dict(row)
+        dish_match = bool(term and term in d["name"].casefold())
+        if (
+            term
+            and not dish_match
+            and not any(term in d[k].casefold() for k in ("restaurant", "cuisine"))
+        ):
+            continue
         if f.veg and d["veg_type"] != "veg":
             continue
         issue = check(p["diet"], p["allergens"], d, d["is_open"], d["price_paise"], cap)
@@ -121,10 +144,21 @@ def catalogue_for(
                     "rating": d["restaurant_rating"],
                     "suspicious_description": d["suspicious_description"],
                     "min_eta_minutes": minutes,
+                    "matching_dishes": [],
                     "eligible": not issue,
                     "reason": issue.code if issue else None,
                 },
             )
+            if dish_match and len(r["matching_dishes"]) < 3:
+                r["matching_dishes"].append(
+                    {
+                        "id": d["id"],
+                        "name": d["name"],
+                        "price_paise": d["price_paise"],
+                        "eligible": not issue,
+                        "reason": issue.code if issue else None,
+                    }
+                )
             if not issue and not r["eligible"]:
                 r.update(eligible=True, reason=None, min_eta_minutes=minutes)
             if r["eligible"] == (not issue):

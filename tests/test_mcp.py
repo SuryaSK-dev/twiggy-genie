@@ -358,3 +358,45 @@ async def test_cart_modes(host, account):
         assert not (await call(s, "add_to_cart", dish_id="D0618", mode="remove"))[
             "items"
         ]
+
+
+@pytest.mark.anyio
+async def test_discovery(host, account):
+    value, _ = account()
+    async with session(host, value) as s:
+        for name, spec in TOOLS.items():
+            for key in ["user_id", "uid", "user", "token", "now", "clock"] + (
+                [] if spec.read else ["price", "price_paise"]
+            ):
+                await call(s, name, "INVALID_INPUT", **{key: "malicious"})
+        assert (await call(s, "view_cart", noise=True, price=1))["items"] == []
+        await call(s, "search_restaurants", "INVALID_INPUT", query="a" * 101)
+        await call(s, "search_restaurants", "UNKNOWN_CITY", city="Atlantis")
+        for term in ["DoSa Co 25", "NORTH INDIAN", "kAdAi pAnEeR"]:
+            rows = (await call(s, "search_restaurants", query=term, noise=1))[
+                "restaurants"
+            ]
+            assert any(x["id"] == "R025" for x in rows)
+        assert all(len(x["matching_dishes"]) <= 3 for x in rows)
+        assert any(x["matching_dishes"] for x in rows)
+        rows = (await call(s, "search_restaurants", city="mUMBAI", query="rice"))[
+            "restaurants"
+        ]
+        dish = next(d for r in rows for d in r["matching_dishes"] if d["eligible"])
+        await call(s, "add_to_cart", "CITY_MISMATCH", dish_id=dish["id"])
+        await call(s, "add_to_cart", "INVALID_INPUT", dish_id="D0618", quantity="2")
+        await call(s, "add_to_cart", dish_id="D0618", unused=123)
+        q = await call(s, "preview_order", unused=True)
+        order = await call(
+            s, "place_order", confirmation_id=q["confirmation_id"], unused=True
+        )
+        assert order["status"] == "PLACED" and order["eta_minutes"] == 27
+        status = await call(s, "track_order", order_id=order["order_id"], unused=True)
+        assert (
+            status["can_cancel"]
+            and status["placed_at"]
+            and status["minutes_to_next_stage"] == 2
+        )
+        assert (await call(s, "cancel_order", order_id=order["order_id"], unused=True))[
+            "minutes_to_next_stage"
+        ] is None

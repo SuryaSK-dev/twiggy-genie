@@ -25,6 +25,14 @@ def test_placement(buyer):
     assert "Rs 2176.00" in wrong.value.failure.suggested_next
     result = place_order(buyer, cid, acknowledge_total_paise=217600)
     assert result["total_paise"] == 217600
+    with connect() as c:
+        assert (
+            c.scalar(
+                text("SELECT acknowledged_total_paise FROM orders WHERE user_id=:u"),
+                {"u": buyer},
+            )
+            == 217600
+        )
     assert not view_cart(buyer)["items"]
     assert (
         place_order(buyer, cid, clock=lambda: q["expires_at"] + timedelta(days=1))

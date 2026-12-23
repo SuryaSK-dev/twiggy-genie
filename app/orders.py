@@ -41,7 +41,7 @@ def place_order(
             previous = (
                 c.execute(
                     text(
-                        "SELECT id AS order_id,total_paise,placed_at FROM orders WHERE user_id=:u AND confirmation_id=:cid"
+                        "SELECT id AS order_id,total_paise,placed_at,eta_minutes,'PLACED' AS status FROM orders WHERE user_id=:u AND confirmation_id=:cid"
                     ),
                     args,
                 )
@@ -98,12 +98,15 @@ def place_order(
         result = (
             c.execute(
                 text("""INSERT INTO orders(user_id,restaurant_id,confirmation_id,total_paise,
-        delivery_address_snapshot,eta_minutes,placed_at) VALUES(:u,:r,:cid,:total,CAST(:address AS jsonb),:eta,:now)
-        RETURNING id AS order_id,total_paise,placed_at"""),
+        delivery_address_snapshot,eta_minutes,placed_at,acknowledged_total_paise) VALUES(:u,:r,:cid,:total,CAST(:address AS jsonb),:eta,:now,:ack)
+        RETURNING id AS order_id,total_paise,placed_at,eta_minutes,'PLACED' AS status"""),
                 {
                     **args,
                     "r": cart["restaurant_id"],
                     "total": view["total_paise"],
+                    "ack": acknowledge_total_paise
+                    if q["requires_extra_confirmation"]
+                    else None,
                     "address": json.dumps(data["delivery"]),
                     "eta": max(item["eta_minutes"] for item in view["items"]),
                     "now": now,
