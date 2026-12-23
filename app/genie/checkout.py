@@ -1,0 +1,176 @@
+import asyncio
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
+from sqlalchemy import text
+from starlette.concurrency import run_in_threadpool
+
+from app.db import connect
+from app.domain import DomainError
+from app.genie.agent import channel, invoke
+
+EDGES = {
+    "BROWSING": {"CART_READY", "CANCEL_PENDING"},
+    "CART_READY": {"PREVIEW_SHOWN", "CANCEL_PENDING"},
+    "PREVIEW_SHOWN": {"AWAITING_CONSENT"},
+    "AWAITING_CONSENT": {"HIGH_VALUE_AWAITING_AMOUNT", "PLACED"},
+    "HIGH_VALUE_AWAITING_AMOUNT": {"PLACED"},
+    "PLACED": {"CANCEL_PENDING"},
+    "CANCEL_PENDING": {"BROWSING"},
+}
+locks = [asyncio.Lock() for _ in range(64)]
+
+
+def transition(old: str, new: str) -> str:
+    if new not in EDGES.get(old, set()):
+        raise DomainError(
+            "INVALID_STATE", "Consent cannot be applied.", "Refresh the cart."
+        )
+    return new
+
+
+def state(uid: UUID, action: str = "read", cid: UUID | None = None) -> dict:
+    with connect() as c, c.begin():
+
+        def query(sql, **kw):
+            return c.execute(text(sql), {"u": uid, **kw})
+
+        query(
+            "INSERT INTO genie_sessions(user_id,state) VALUES(:u,'BROWSING') ON CONFLICT DO NOTHING"
+        )
+        s = (
+            query("SELECT * FROM genie_sessions WHERE user_id=:u FOR UPDATE")
+            .mappings()
+            .one()
+        )
+        active = query(
+            "SELECT id FROM carts WHERE user_id=:u AND status='ACTIVE'"
+        ).scalar()
+        initial = "CART_READY" if active else "BROWSING"
+        current, pending, deadline = s["state"], s["pending"], s["deadline"]
+        now = datetime.now(UTC)
+
+        def save(name, key=None, expiry=None):
+            query(
+                "UPDATE genie_sessions SET state=:s,pending=:k,deadline=:d WHERE user_id=:u",
+                s=name,
+                k=key,
+                d=expiry,
+            )
+            return {"state": name, "confirmation_id": key, "expires_at": expiry}
+
+        if action == "reset":
+            return save(initial)
+        if action == "cancel_request":
+            return save(
+                transition(initial, "CANCEL_PENDING"), cid, now + timedelta(minutes=5)
+            )
+        if current == "CANCEL_PENDING" and deadline > now and action != "preview":
+            return save(current, pending, deadline)
+        if pending and action != "preview":
+            order = query(
+                "SELECT id FROM orders WHERE user_id=:u AND confirmation_id=:id",
+                id=pending,
+            ).scalar()
+            if order and (not active or cid == pending):
+                return {**save("PLACED", pending), "order_id": order}
+        latest = (
+            query("""SELECT q.id,q.expires_at,q.total_paise,q.requires_extra_confirmation
+            FROM order_confirmations q JOIN carts a ON a.id=q.cart_id AND a.user_id=q.user_id
+            WHERE q.user_id=:u AND a.status='ACTIVE' AND a.version=q.cart_version
+            ORDER BY q.created_at DESC,q.id DESC LIMIT 1""")
+            .mappings()
+            .first()
+        )
+        if not latest or latest["expires_at"] <= now:
+            return save(initial)
+        if action == "preview" and cid == latest["id"]:
+            current = transition(initial, "PREVIEW_SHOWN")
+            pending = cid
+        if pending != latest["id"] or current not in {
+            "PREVIEW_SHOWN",
+            "AWAITING_CONSENT",
+            "HIGH_VALUE_AWAITING_AMOUNT",
+        }:
+            return save(initial)
+        if cid == pending and action in {"shown", "high"}:
+            current = transition(
+                current,
+                "AWAITING_CONSENT"
+                if action == "shown"
+                else "HIGH_VALUE_AWAITING_AMOUNT",
+            )
+        return {
+            **save(current, pending, latest["expires_at"]),
+            "total_paise": latest["total_paise"],
+            "requires_extra_confirmation": latest["requires_extra_confirmation"],
+        }
+
+
+async def read(uid, *args):
+    return await run_in_threadpool(state, uid, *args)
+
+
+async def request(session, uid, name, args, message):
+    async with locks[uid.int % 64]:
+        if name == "request_cancel":
+            oid = UUID(args["order_id"])
+            if str(oid) not in message or "cancel" not in message.lower():
+                raise DomainError(
+                    "CLARIFY", "Which order should I cancel?", "Specify the order ID."
+                )
+            order = await invoke(session, "track_order", order_id=str(oid))
+            if not order["can_cancel"]:
+                raise DomainError(
+                    "CANCELLATION_CLOSED", "Cannot cancel.", "Track order."
+                )
+            yield "awaiting_consent", await read(uid, "cancel_request", oid)
+            return
+        quote = await invoke(session, "preview_order")
+        cid = UUID(quote["confirmation_id"])
+        await read(uid, "preview", cid)
+        yield "preview", quote
+        yield "awaiting_consent", await read(uid, "shown", cid)
+
+
+async def consent(uid, credential, cid, decision, amount):
+    async with locks[uid.int % 64]:
+        s = await read(uid, "read", cid)
+        if s["confirmation_id"] != cid:
+            raise DomainError(
+                "INVALID_CONSENT", "No matching pending confirmation.", "Preview again."
+            )
+        if s["state"] == "PLACED":
+            return s
+        if decision == "decline":
+            return await read(uid, "reset")
+        if s["state"] == "CANCEL_PENDING":
+            if decision != "cancel":
+                raise DomainError(
+                    "INVALID_CONSENT",
+                    "Cancellation requires explicit approval.",
+                    "Confirm cancellation.",
+                )
+            async with channel(credential) as session:
+                result = await invoke(session, "cancel_order", order_id=str(cid))
+            await read(uid, "reset")
+            return result
+        if decision != "approve":
+            raise DomainError(
+                "INVALID_CONSENT", "Expected approval.", "Review the preview."
+            )
+        if s["state"] == "AWAITING_CONSENT" and s["requires_extra_confirmation"]:
+            return await read(uid, "high", cid)
+        transition(s["state"], "PLACED")
+        if s["requires_extra_confirmation"] and amount != s["total_paise"]:
+            raise DomainError(
+                "AMOUNT_REQUIRED", "Exact paise required.", "Confirm the preview total."
+            )
+        async with channel(credential) as session:
+            result = await invoke(
+                session,
+                "place_order",
+                confirmation_id=str(cid),
+                acknowledge_total_paise=amount,
+            )
+        return {**result, **await read(uid, "read", cid)}
