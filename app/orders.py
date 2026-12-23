@@ -54,6 +54,18 @@ def place_order(
         cart = active(c, uid)
         if cart.get("id") != q["cart_id"] or cart["version"] != q["cart_version"]:
             raise DomainError("CART_CHANGED", "Cart changed.", "Preview again.")
+        # A direct MCP preview may race with the harness between consent and placement.
+        # Profile locking serializes new previews with this last check.
+        if c.scalar(
+            text("""SELECT EXISTS(
+          SELECT 1 FROM genie_sessions s JOIN order_confirmations newer ON newer.user_id=s.user_id
+          WHERE s.user_id=:u AND s.pending=:cid AND newer.cart_id=:cart
+            AND newer.created_at>:created)"""),
+            {**args, "cart": q["cart_id"], "created": q["created_at"]},
+        ):
+            raise DomainError(
+                "INVALID_CONSENT", "Preview superseded.", "Preview again."
+            )
         view = read_cart(c, p, cart)
         data = snapshot(p, view)
         if view["total_paise"] != q["total_paise"]:

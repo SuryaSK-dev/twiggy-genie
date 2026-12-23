@@ -95,7 +95,11 @@ async def chat(uid: Account, body: Message, request: Request):
                 else:
                     if kind == "preview":
                         data["items"] = clean(data["items"], credential)
-                    await queue.put((kind, data))
+                    if kind == "token":
+                        for part in data["text"].splitlines(keepends=True):
+                            await queue.put((kind, {"text": part}))
+                    else:
+                        await queue.put((kind, data))
                     if kind == "tool_result" and data["name"] == "track_order":
                         await queue.put(("order_update", data["data"]))
         except Exception as exc:  # noqa: BLE001 - map transport failures without diagnostics

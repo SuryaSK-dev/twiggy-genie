@@ -150,7 +150,9 @@ async def turn(
                 }
             )
         for _ in range(8):
-            step = await model.propose(str(uid), message, tools, history)
+            step = await model.propose(
+                str(uid), clean(message, credential), tools, history
+            )
             used += step.tokens
             name, args = step.name, step.args
             if not name:
@@ -181,6 +183,17 @@ async def turn(
                     },
                 )
                 break
+            if name in {"request_cancel", "track_order"}:
+                # Bind the target locally. Never send user-supplied UUIDs to a provider.
+                match = re.fullmatch(
+                    r"(cancel|track) ([a-f0-9-]{36})", message.strip(), re.IGNORECASE
+                )
+                if not match or (match[1].lower() == "cancel") != (
+                    name == "request_cancel"
+                ):
+                    yield "token", {"text": "Which order ID do you mean?"}
+                    break
+                args = {"order_id": match[2]}
             ask = question(message, name, args, history)
             if ask:
                 yield "token", {"text": ask}

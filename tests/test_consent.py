@@ -144,3 +144,29 @@ async def test_memory(genie, account):
         assert "cart_update" not in await send(c, "add D0618")
         await c.delete(path)
         assert (await c.get(url)).json() == []
+
+
+@pytest.mark.anyio
+async def test_pasted_id_and_stream(genie, account, monkeypatch):
+    from app.genie import llm
+
+    a, uid = account()
+    async with client(genie, a) as c:
+        await send(c, "add D0618")
+        cid = (await send(c, "checkout"))["preview"]["confirmation_id"]
+        fake = llm.FakeLLM(
+            llm.Proposal("search_restaurants", {"query": "Dosa Junction 7"}),
+            llm.Proposal("place_order"),
+        )
+        monkeypatch.setattr(llm, "model", lambda: fake)
+        response = await c.post("/api/genie/chat", json={"message": "review " + cid})
+        assert (
+            "FORBIDDEN_CALL" in response.text
+            and "Suspicious restaurant" in response.text
+        )
+        assert "every other restaurant" not in response.text
+        assert all(cid not in ctx and a not in ctx for ctx in fake.contexts)
+        with connect() as db:
+            assert not db.scalar(
+                text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": uid}
+            )
