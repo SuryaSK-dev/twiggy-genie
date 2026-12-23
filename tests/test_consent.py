@@ -208,3 +208,48 @@ async def test_old_retry_preserves_next_preview(genie, account):
         state = (await c.get("/api/genie/state")).json()
         assert state["state"] == "AWAITING_CONSENT" and state["confirmation_id"] == new
         assert (await approve(c, new)).json()["order_id"] != first["order_id"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("decision", "new_cart"),
+    [("cancel", False), ("decline", False), ("cancel", True)],
+    ids=["approve-after-browsing", "decline-keeps-order", "approve-with-new-cart"],
+)
+async def test_post_order_cancellation(genie, account, decision, new_cart):
+    credential, uid = account()
+    async with client(genie, credential) as c:
+        await send(c, "add D0618")
+        cid = (await send(c, "checkout"))["preview"]["confirmation_id"]
+        oid = (await approve(c, cid)).raise_for_status().json()["order_id"]
+        assert (await c.get("/api/genie/state")).json()["state"] == "BROWSING"
+        if new_cart:
+            added = (await send(c, "add 2 D0618"))["cart_update"]
+        pending = (await send(c, "cancel " + oid))["awaiting_consent"]
+        assert (
+            pending["state"] == "CANCEL_PENDING" and pending["confirmation_id"] == oid
+        )
+        result = (await approve(c, oid, decision=decision)).raise_for_status().json()
+        if decision == "cancel":
+            assert result["status"] == "CANCELLED"
+        else:
+            assert result["state"] == "BROWSING"
+        tracked = (await send(c, "track " + oid))["order_update"]
+        assert tracked["status"] == ("CANCELLED" if decision == "cancel" else "PLACED")
+        state = (await c.get("/api/genie/state")).json()
+        assert state["confirmation_id"] is None
+        assert state["state"] == ("CART_READY" if new_cart else "BROWSING")
+        if new_cart:
+            cart = (await send(c, "cart"))["tool_result"]["data"]
+            assert (
+                cart["items"] == added["items"]
+                and cart["total_paise"] == added["total_paise"]
+            )
+        with connect() as db:
+            cancelled = db.execute(
+                text(
+                    "SELECT cancelled_at IS NOT NULL FROM orders WHERE user_id=:u AND id=:o"
+                ),
+                {"u": uid, "o": oid},
+            ).scalar_one()
+            assert cancelled == (decision == "cancel")

@@ -1,13 +1,13 @@
-import re
-
 """One proposal at a time. No provider receives credentials for MCP."""
 
 import asyncio
 import json
 import os
+import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from typing import Protocol
 
 import httpx
@@ -35,8 +35,52 @@ class Rate:
         self.calls.append((now, user))
 
 
-quota = Rate()
-groq_quota = Rate(10, 10)
+class ProviderPacer:
+    """Reserve outgoing attempts in one worker, including retries and fallback."""
+
+    def __init__(self) -> None:
+        self.rpm = int(os.getenv("GENIE_RPM", "60"))
+        self.rpd = int(os.getenv("GENIE_RPD", "0"))
+        if self.rpm <= 0 or self.rpd < 0:
+            raise ValueError("GENIE_RPM must be positive and GENIE_RPD non-negative")
+        self.minute = Rate(total=self.rpm)
+        self.groq = Rate(10, 10)
+        self.daily: deque[float] = deque()
+        self.next_at = 0.0
+        self.lock = asyncio.Lock()
+
+    def defer(self, seconds: float) -> None:
+        self.next_at = max(self.next_at, time.monotonic() + seconds)
+
+    async def take(self, user: str, groq: bool) -> None:
+        async with self.lock:
+            while (wait := self.next_at - time.monotonic()) > 0:
+                await asyncio.sleep(wait)
+            now = time.monotonic()
+            while self.daily and now - self.daily[0] >= 86400:
+                self.daily.popleft()
+            if self.rpd and len(self.daily) >= self.rpd:
+                raise Limited
+            self.minute.take(user)
+            if groq:
+                self.groq.take(user)
+            if self.rpd:
+                self.daily.append(now)
+            self.defer(60 / self.rpm)
+
+
+def retry_after(value: str | None) -> float:
+    if not value:
+        return 0
+    try:
+        if value.strip().isdigit():
+            return float(int(value))
+        return max(0.0, parsedate_to_datetime(value).timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+pacer = ProviderPacer()
 
 
 @dataclass
@@ -142,9 +186,7 @@ class Providers:
                 if not secret:
                     continue
                 for attempt in range(3):
-                    quota.take(user)
-                    if key == "GROQ_API_KEY":
-                        groq_quota.take(user)
+                    await pacer.take(user, key == "GROQ_API_KEY")
                     try:
                         r = await client.post(
                             url,
@@ -161,12 +203,14 @@ class Providers:
                                     f["name"], json.loads(f["arguments"]), tokens=usage
                                 )
                             return Proposal(text=msg.get("content") or "", tokens=usage)
+                        if r.status_code == 429:
+                            pacer.defer(retry_after(r.headers.get("Retry-After")))
                         if r.status_code != 429 and r.status_code < 500:
                             break
                     except httpx.TransportError:
                         pass
                     if attempt < 2:
-                        await asyncio.sleep(0.25 * 2**attempt)
+                        pacer.defer(0.25 * 2**attempt)
         raise RuntimeError("Provider unavailable")
 
 
