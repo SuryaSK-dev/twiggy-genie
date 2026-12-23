@@ -51,7 +51,7 @@ def unwrap(error: Exception) -> DomainError:
 
 @router.get("/state")
 async def current(uid: Account):
-    return await checkout.read(uid)
+    return {**await checkout.read(uid), "fake": isinstance(llm.model(), llm.FakeLLM)}
 
 
 @router.post("/consent")

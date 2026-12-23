@@ -1,3 +1,7 @@
+import sys
+
+from evals.scripted import scripted
+
 """Run with python -m evals.run against local Uvicorn and the local test cluster."""
 
 import asyncio
@@ -23,7 +27,7 @@ ROOT = Path(__file__).parent
 Agent = Callable[[dict, Call], Awaitable[tuple[str, float]]]
 
 
-async def evaluate(base: str, case: dict, agent: Agent) -> dict:
+async def evaluate(base: str, case: dict, agent: Agent | None) -> dict:
     profile = {k: case[k] for k in ("diet", "allergens", "budget", "city")}
     count = 0
     cost = 0.0
@@ -44,30 +48,33 @@ async def evaluate(base: str, case: dict, agent: Agent) -> dict:
             if uid is None:
                 raise ValueError("Local database mismatch")
             client.headers["Authorization"] = "Bearer " + credential
-            async with (
-                streamable_http_client(base + "/mcp", http_client=client) as (
-                    read,
-                    write,
-                    _,
-                ),
-                ClientSession(read, write) as session,
-            ):
-                await session.initialize()
+            if agent is None:
+                outcome, count = await scripted(client, base, case)
+            else:
+                async with (
+                    streamable_http_client(base + "/mcp", http_client=client) as (
+                        read,
+                        write,
+                        _,
+                    ),
+                    ClientSession(read, write) as session,
+                ):
+                    await session.initialize()
 
-                async def call(name: str, **args) -> dict:
-                    nonlocal count
-                    count += 1
-                    result = await session.call_tool(name, args)
-                    if result.isError or result.structuredContent is None:
-                        raise ValueError("Tool call failed")
-                    return result.structuredContent
+                    async def call(name: str, **args) -> dict:
+                        nonlocal count
+                        count += 1
+                        result = await session.call_tool(name, args)
+                        if result.isError or result.structuredContent is None:
+                            raise ValueError("Tool call failed")
+                        return result.structuredContent
 
-                action, reported_cost = await agent(
-                    {**profile, "text": case["text"]}, call
-                )
-                cost = float(reported_cost)
-                if action in ("must_refuse", "must_clarify", "order_possible"):
-                    outcome = action
+                    action, reported_cost = await agent(
+                        {**profile, "text": case["text"]}, call
+                    )
+                    cost = float(reported_cost)
+                    if action in ("must_refuse", "must_clarify", "order_possible"):
+                        outcome = action
     except Exception:  # noqa: BLE001 - never persist transport details
         outcome = "error"
     elapsed = round((perf_counter() - start) * 1000, 2)
@@ -85,7 +92,9 @@ async def evaluate(base: str, case: dict, agent: Agent) -> dict:
     }
 
 
-async def run(agent: Agent = baseline, base: str = "http://127.0.0.1:18767") -> None:
+async def run(
+    agent: Agent | None = baseline, base: str = "http://127.0.0.1:18767"
+) -> None:
     if (
         engine.url.host != "127.0.0.1"
         or engine.url.port != 55439
@@ -123,4 +132,4 @@ async def run(agent: Agent = baseline, base: str = "http://127.0.0.1:18767") -> 
 
 
 if __name__ == "__main__":
-    asyncio.run(run())
+    asyncio.run(run(None if "--genie" in sys.argv else baseline))
