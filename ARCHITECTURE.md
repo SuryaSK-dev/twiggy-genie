@@ -1,6 +1,6 @@
 # Architecture
 FastAPI authenticates opaque bearer tokens by digest in PostgreSQL. Each request resolves a trusted account. FastMCP runs stateless Streamable HTTP inside the FastAPI lifespan.
-Restaurant search and menus share catalogue_for and pure dietary, budget and ETA checks. The spike exposes only a connectivity probe. Transactional checkout, agent and streaming are pending.
+Restaurant search and menus share catalogue_for and pure dietary, budget and ETA checks. Eight typed MCP tools invoke the shared services. The HTTP bearer gate sets the account on request state. Strict tool schemas reject identity and clock overrides. MCP catalogue responses mark blocked items, while the REST discovery view filters them. Domain errors return structured tool failures. The agent and streaming remain pending.
 
 ## Order simulator
 Elapsed seconds from placed_at determine status. PLACED begins at 0, ACCEPTED at 120 and PREPARING at 360. Cancellation is allowed before 360 seconds. Dispatch begins halfway between 360 seconds and the stored ETA. Delivery occurs at eta_minutes × 60 seconds. The dataset minimum preparation time is ten minutes. Cancelled orders stay cancelled.

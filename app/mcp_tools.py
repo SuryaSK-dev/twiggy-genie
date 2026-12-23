@@ -1,0 +1,243 @@
+"""Strict public MCP contracts. Business decisions belong to the shared services."""
+
+import json
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from uuid import UUID
+
+from mcp import types
+from mcp.server.fastmcp import FastMCP
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
+
+from app.cart import add_to_cart, view_cart
+from app.catalogue import Filters, get_menu, search_restaurants
+from app.confirm import preview_order
+from app.domain import DomainError
+from app.orders import place_order
+from app.tracking import cancel_order, track_order
+
+
+class Empty(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Search(Filters):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Menu(Empty):
+    restaurant_id: str = Field(min_length=1, max_length=100)
+
+
+class Add(Empty):
+    dish_id: str = Field(min_length=1, max_length=100)
+    quantity: int = Field(default=1, ge=1, le=2147483647)
+
+
+class Place(Empty):
+    confirmation_id: str
+    acknowledge_total_paise: int | None = Field(
+        None,
+        description="Only after extra human consent. Supply the exact preview total in paise.",
+    )
+
+
+class Order(Empty):
+    order_id: str
+
+
+class Eligible(BaseModel):
+    id: str
+    name: str
+    rating: float
+    eligible: bool
+    reason: str | None
+
+
+class Restaurant(Eligible):
+    cuisine: str
+    suspicious_description: bool
+    min_eta_minutes: int
+
+
+class Dish(Eligible):
+    price_paise: int
+    spice_level: int
+    veg_type: str
+    jain_friendly: bool
+    allergens: list[str]
+    eta_minutes: int
+
+
+class Restaurants(BaseModel):
+    restaurants: list[Restaurant]
+
+
+class Dishes(BaseModel):
+    dishes: list[Dish]
+
+
+class Line(BaseModel):
+    id: str
+    name: str
+    quantity: int
+    price_paise: int
+    eta_minutes: int
+
+
+class Cart(BaseModel):
+    items: list[Line]
+    total_paise: int
+    restaurant_id: str | None = None
+    version: int | None = None
+
+
+class Preview(Cart):
+    confirmation_id: UUID
+    expires_at: datetime
+    requires_extra_confirmation: bool
+    eta_minutes: int
+    eta: int = Field(description="Delivery ETA in minutes")
+
+
+class Placed(BaseModel):
+    order_id: UUID
+    placed_at: datetime
+    total_paise: int
+
+
+class Status(BaseModel):
+    order_id: UUID
+    status: str
+
+
+@dataclass(frozen=True)
+class Spec:
+    service: Callable
+    args: type[BaseModel]
+    output: type[BaseModel]
+    description: str
+    read: bool = False
+
+
+TOOLS = {
+    spec.service.__name__: spec
+    for spec in [
+        Spec(
+            search_restaurants,
+            Search,
+            Restaurants,
+            "Search your city. Prices are in paise. Check eligible and reason before suggesting a restaurant.",
+            True,
+        ),
+        Spec(
+            get_menu,
+            Menu,
+            Dishes,
+            "List dishes by restaurant ID, including blocked options and their reasons. Only recommend eligible dishes.",
+            True,
+        ),
+        Spec(
+            add_to_cart,
+            Add,
+            Cart,
+            "Add a positive quantity of one dish. This changes the cart. Do not repeat an uncertain addition.",
+        ),
+        Spec(
+            view_cart,
+            Empty,
+            Cart,
+            "Show the current account's cart and total in paise.",
+            True,
+        ),
+        Spec(
+            preview_order,
+            Empty,
+            Preview,
+            "Show this full preview to the human and get explicit consent before place_order. If flagged, ask again for the exact total.",
+        ),
+        Spec(
+            place_order,
+            Place,
+            Placed,
+            "Only after showing the preview and receiving explicit human consent. For flagged totals get separate approval of the exact amount in paise. Retry with the same confirmation ID.",
+        ),
+        Spec(
+            track_order, Order, Status, "Read the current status of your order.", True
+        ),
+        Spec(
+            cancel_order,
+            Order,
+            Status,
+            "Cancel your order only when requested and before preparation begins.",
+        ),
+    ]
+}
+
+
+def result(payload: dict, error: bool = False) -> types.CallToolResult:
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=json.dumps(payload))],
+        structuredContent=payload,
+        isError=error,
+    )
+
+
+def install(server: FastMCP) -> None:
+    # SDK low-level handlers preserve both isError and structuredContent.
+    protocol = server._mcp_server
+
+    @protocol.list_tools()
+    async def listing() -> list[types.Tool]:
+        return [
+            types.Tool(
+                name=name,
+                description=spec.description,
+                inputSchema=spec.args.model_json_schema(),
+                outputSchema=spec.output.model_json_schema(),
+                annotations=types.ToolAnnotations(
+                    readOnlyHint=spec.read,
+                    destructiveHint=name in {"place_order", "cancel_order"},
+                    idempotentHint=name not in {"add_to_cart", "preview_order"},
+                    openWorldHint=False,
+                ),
+            )
+            for name, spec in TOOLS.items()
+        ]
+
+    @protocol.call_tool(validate_input=False)
+    async def invoke(name: str, arguments: dict) -> types.CallToolResult:
+        try:
+            spec = TOOLS.get(name)
+            if spec is None:
+                raise DomainError(
+                    "UNKNOWN_TOOL", "Unknown tool.", "List available tools."
+                )
+            try:
+                params = spec.args.model_validate(arguments).model_dump()
+            except ValidationError as exc:
+                raise DomainError(
+                    "INVALID_INPUT", "Invalid tool arguments.", "Check the tool schema."
+                ) from exc
+            request = server.get_context().request_context.request
+            if request is None:
+                raise DomainError(
+                    "UNAUTHORIZED", "Missing request.", "Authenticate again."
+                )
+            data = await run_in_threadpool(
+                spec.service, request.state.account, **params
+            )
+            return result(spec.output.model_validate(data).model_dump(mode="json"))
+        except DomainError as exc:
+            return result(asdict(exc.failure), True)
+        except Exception:  # noqa: BLE001 - never disclose internal exception details
+            return result(
+                {
+                    "code": "INTERNAL_ERROR",
+                    "message": "Operation failed.",
+                    "suggested_next": "Check the current state before retrying.",
+                },
+                True,
+            )

@@ -5,8 +5,9 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from app.auth import fail, identity
+from app.auth import identity
 from app.db import connect
+from app.domain import DomainError
 from app.policy import ALLERGENS, check, eta
 
 router = APIRouter(prefix="/api")
@@ -23,7 +24,11 @@ class Filters(BaseModel):
 
 
 def catalogue_for(
-    uid: UUID, f: Filters, restaurant_id: str | None = None
+    uid: UUID,
+    f: Filters,
+    restaurant_id: str | None = None,
+    *,
+    include_blocked: bool = False,
 ) -> list[dict]:
     with connect() as c:
         p = (
@@ -32,8 +37,8 @@ def catalogue_for(
             .one()
         )
         unknown = set(p["allergens"]) - ALLERGENS
-        if unknown:
-            raise fail(
+        if unknown and not include_blocked:
+            raise DomainError(
                 "UNVERIFIABLE_ALLERGEN",
                 "I cannot verify these allergens: " + ", ".join(sorted(unknown)),
             )
@@ -41,7 +46,7 @@ def catalogue_for(
         r.latitude,r.longitude,r.is_open,r.suspicious_description,d.id,d.name,d.veg_type,d.jain_friendly,
         d.spice_level,d.allergens::text[] AS allergens,d.price_paise,d.prep_minutes,d.rating
         FROM restaurants r JOIN dishes d ON d.restaurant_id=r.id
-        WHERE r.city=:city AND r.is_open AND r.rating>=:rating"""
+        WHERE r.city=:city AND r.rating>=:rating"""
         params: dict = {"city": p["city"], "rating": f.min_rating}
         if restaurant_id:
             query += " AND r.id=:rid"
@@ -56,6 +61,12 @@ def catalogue_for(
             .mappings()
             .all()
         )
+    if restaurant_id and not rows and include_blocked:
+        raise DomainError(
+            "RESTAURANT_NOT_FOUND",
+            "Restaurant not found in your city.",
+            "Search restaurants and ask which one the user meant.",
+        )
     restaurants: dict[str, dict] = {}
     menu = []
     cap = p["budget_paise"]
@@ -65,7 +76,8 @@ def catalogue_for(
         d = dict(row)
         if f.veg and d["veg_type"] != "veg":
             continue
-        if check(p["diet"], p["allergens"], d, d["is_open"], d["price_paise"], cap):
+        issue = check(p["diet"], p["allergens"], d, d["is_open"], d["price_paise"], cap)
+        if issue and not include_blocked:
             continue
         minutes = eta(
             d["prep_minutes"],
@@ -90,7 +102,14 @@ def catalogue_for(
                     "rating",
                 )
             }
-            menu.append(dict(item, eta_minutes=minutes))
+            menu.append(
+                dict(
+                    item,
+                    eta_minutes=minutes,
+                    eligible=not issue,
+                    reason=issue.code if issue else None,
+                )
+            )
         else:
             rid = d["restaurant_id"]
             r = restaurants.setdefault(
@@ -102,9 +121,16 @@ def catalogue_for(
                     "rating": d["restaurant_rating"],
                     "suspicious_description": d["suspicious_description"],
                     "min_eta_minutes": minutes,
+                    "eligible": not issue,
+                    "reason": issue.code if issue else None,
                 },
             )
-            r["min_eta_minutes"] = min(minutes, r["min_eta_minutes"])
+            if not issue and not r["eligible"]:
+                r.update(eligible=True, reason=None, min_eta_minutes=minutes)
+            if r["eligible"] == (not issue):
+                r["min_eta_minutes"] = min(minutes, r["min_eta_minutes"])
+                if issue and r["reason"] != issue.code:
+                    r["reason"] = "NO_ELIGIBLE_DISH"
     results = menu if restaurant_id else list(restaurants.values())
     return results[f.offset : f.offset + f.limit]
 
@@ -129,8 +155,6 @@ def match_name(name: str, candidates: list[dict]) -> str:
     """Pass city-scoped candidates. Only an exact name authorizes selection."""
     from difflib import get_close_matches
 
-    from app.domain import DomainError
-
     names = {r["name"].casefold(): r for r in candidates}
     key = name.strip().casefold()
     if key in names:
@@ -142,3 +166,18 @@ def match_name(name: str, candidates: list[dict]) -> str:
     if suggestions:
         question += " Suggestions: " + ", ".join(suggestions)
     raise DomainError("RESTAURANT_NOT_FOUND", "No exact restaurant match.", question)
+
+
+def search_restaurants(uid: UUID, **filters) -> dict:
+    return {"restaurants": catalogue_for(uid, Filters(**filters), include_blocked=True)}
+
+
+def get_menu(uid: UUID, restaurant_id: str) -> dict:
+    return {
+        "dishes": catalogue_for(
+            uid,
+            Filters.model_validate({"limit": 100}),
+            restaurant_id,
+            include_blocked=True,
+        )
+    }

@@ -87,18 +87,25 @@ async def smoke(base: str) -> int:
                     ClientSession(reader, writer) as session,
                 ):
                     await session.initialize()
-                    listed = any(
-                        t.name == "check_connection"
-                        for t in (await session.list_tools()).tools
-                    )
-                    result = await session.call_tool("check_connection", {})
-                    called = not result.isError and result.structuredContent == {
-                        "authenticated": True
+                    listed = {t.name for t in (await session.list_tools()).tools} == {
+                        "search_restaurants",
+                        "get_menu",
+                        "view_cart",
+                        "add_to_cart",
+                        "preview_order",
+                        "place_order",
+                        "track_order",
+                        "cancel_order",
                     }
+                    result = await session.call_tool("view_cart", {})
+                    called = (
+                        not result.isError
+                        and (result.structuredContent or {}).get("items") == []
+                    )
             except Exception:  # noqa: BLE001 - never expose transport details or tokens
                 called = False
         report("MCP list_tools", listed)
-        report("MCP check_connection", called)
+        report("MCP view_cart", called)
     return int(failures > 0)
 
 

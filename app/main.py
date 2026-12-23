@@ -1,3 +1,5 @@
+from dataclasses import asdict
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -6,7 +8,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.routing import Route
 
 from app.auth import router
+from app.cart_api import router as cart_router
 from app.db import connect
+from app.domain import DomainError
 from app.spike import gated, lifespan
 
 app = FastAPI(title="Twiggy Commerce", lifespan=lifespan)
@@ -35,6 +39,7 @@ def health() -> dict[str, str]:
 
 
 app.include_router(router)
+app.include_router(cart_router)
 
 
 @app.exception_handler(HTTPException)
@@ -75,3 +80,8 @@ app.router.routes.append(Route("/mcp", MCPRoute(), methods=["GET", "POST", "DELE
 from app.catalogue import router as catalogue_router
 
 app.include_router(catalogue_router)
+
+
+@app.exception_handler(DomainError)
+async def domain_failure(request: Request, exc: DomainError) -> JSONResponse:
+    return JSONResponse(status_code=400, content=asdict(exc.failure))

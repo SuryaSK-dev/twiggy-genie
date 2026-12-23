@@ -1,19 +1,17 @@
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from uuid import UUID
 
 from fastapi import FastAPI, HTTPException
-from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ToolAnnotations
-from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
 from app.auth import authenticate
+from app.mcp_tools import install
 
 hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
 origins = ["http://" + host for host in hosts]
@@ -31,31 +29,8 @@ server = FastMCP(
     json_response=True,
     streamable_http_path="/mcp",
 )
+install(server)
 transport = server.streamable_http_app()
-
-
-class Probe(BaseModel):
-    authenticated: bool
-
-
-@server.tool(
-    annotations=ToolAnnotations(
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=False,
-    )
-)
-def check_connection(ctx: Context) -> Probe:
-    """Check that the current bearer token resolves to an account. Makes no changes."""
-    return Probe(
-        authenticated=isinstance(
-            getattr(
-                getattr(ctx.request_context.request, "state", None), "account", None
-            ),
-            UUID,
-        )
-    )
 
 
 @asynccontextmanager

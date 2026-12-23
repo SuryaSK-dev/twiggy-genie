@@ -51,4 +51,5 @@ def preview_order(uid: UUID, *, clock: Clock = now_ist) -> dict:
             .mappings()
             .one()
         )
-        return {**view, **result}
+        minutes = max(i["eta_minutes"] for i in view["items"])
+        return {**view, **result, "eta_minutes": minutes, "eta": minutes}
