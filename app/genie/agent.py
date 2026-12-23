@@ -10,6 +10,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from app.domain import DomainError
 from app.genie.llm import Model
+from app.genie.selection import selection
 
 ALLOW = {"search_restaurants", "get_menu", "view_cart", "add_to_cart", "track_order"}
 HARNESS = {"request_checkout", "request_cancel"}
@@ -117,6 +118,8 @@ async def turn(
     preferences: list[str],
 ):
     history: list[dict] = [{"preferences": preferences}] if preferences else []
+    restaurants: dict[str, dict] = {}
+    menus: dict[str, tuple[str, dict]] = {}
     used = 0
     async with channel(credential) as session:
         tools = [
@@ -195,6 +198,36 @@ async def turn(
                     break
                 args = {"order_id": match[2]}
             ask = question(message, name, args, history)
+            explanation = ""
+            dish_id = args.get("dish_id")
+            if (
+                ask
+                and name == "add_to_cart"
+                and args.get("mode", "add") == "add"
+                and isinstance(dish_id, str)
+                and dish_id in menus
+                and not TAINT.search(message)
+            ):
+                rid, dish = menus[dish_id]
+                qty = args.get("quantity", 1)
+                try:
+                    yield "tool_call", {"name": "view_cart"}
+                    cart = clean(await invoke(session, "view_cart"), credential)
+                    yield "tool_result", {"name": "view_cart", "data": cart}
+                    why = selection(
+                        message,
+                        dish,
+                        restaurants.get(rid, {}),
+                        qty,
+                        cart["total_paise"],
+                    )
+                except DomainError:
+                    why = ""
+                if why:
+                    ask = ""
+                    explanation = f"Added {qty} × {dish['name']} because it {why}."
+                else:
+                    ask = "I couldn't verify this choice against your request. Which alternative would you like?"
             if ask:
                 yield "token", {"text": ask}
                 break
@@ -224,6 +257,7 @@ async def turn(
             yield "tool_result", {"name": name, "data": data}
             if name == "search_restaurants":
                 rows = data["restaurants"]
+                restaurants.update({r["id"]: r for r in rows})
                 named = re.match(r"order from ([^,]+)", message, re.IGNORECASE)
                 if named and not any(
                     r["name"].casefold() == named[1].strip().casefold() for r in rows
@@ -245,14 +279,25 @@ async def turn(
                     {"text": "No eligible dish. What alternative would you like?"},
                 )
                 break
+            if name == "get_menu":
+                menus.update(
+                    {d["id"]: (args["restaurant_id"], d) for d in data["dishes"]}
+                )
             if name == "add_to_cart":
                 yield "cart_update", data
+                if explanation:
+                    yield "token", {"text": explanation}
                 break
             history.append(
                 {
                     "tool": name,
                     "data": {
-                        k: v[:8] if isinstance(v, list) else v for k, v in data.items()
+                        k: v[:25]
+                        if k == "dishes"
+                        else v[:8]
+                        if isinstance(v, list)
+                        else v
+                        for k, v in data.items()
                     },
                 }
             )

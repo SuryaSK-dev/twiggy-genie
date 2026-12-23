@@ -1,0 +1,97 @@
+import json
+from pathlib import Path
+
+import pytest
+from sqlalchemy import text
+
+from app.db import connect
+from app.genie.agent import turn
+from app.genie.checkout import request
+from app.genie.llm import FakeLLM, Proposal
+from app.genie.selection import selection
+
+CASES = json.loads(Path("evals/intents.json").read_text())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "number,rid,did,reason",
+    [
+        (1, "R025", "D0618", "spice 4/5"),
+        (2, "R002", "D0030", "Jain-friendly"),
+        (9, "R009", "D0201", "no listed gluten"),
+        (13, "R007", "D0153", "Desserts"),
+        (4, "R009", "D0201", None),
+        (6, "R007", "D0153", None),
+        (11, "R005", "D0101", None),
+    ],
+)
+async def test_selection(host, account, monkeypatch, number, rid, did, reason):
+    monkeypatch.setenv("GENIE_MCP_BASE", host)
+    case = CASES[number - 1]
+    credential, uid = account(
+        **{k: case[k] for k in ("city", "diet", "allergens", "budget")}
+    )
+    fake = FakeLLM(
+        Proposal("search_restaurants"),
+        Proposal("get_menu", {"restaurant_id": rid}),
+        Proposal("add_to_cart", {"dish_id": did}),
+    )
+    events = [e async for e in turn(uid, credential, case["text"], fake, request, [])]
+    assert not any(k == "error" for k, v in events)
+    replies = [v["text"] for k, v in events if k == "token"]
+    with connect() as c:
+        items = c.execute(
+            text(
+                "SELECT dish_id,quantity FROM cart_items i JOIN carts a ON a.id=i.cart_id WHERE a.user_id=:u"
+            ),
+            {"u": uid},
+        ).all()
+        assert not c.scalar(
+            text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": uid}
+        )
+    if reason:
+        assert did in fake.contexts[-1]
+        assert items == [(did, 1)]
+        (cart,) = [v for k, v in events if k == "cart_update"]
+        assert cart["items"][0]["name"] in replies[-1] and reason in replies[-1]
+    else:
+        assert not items and replies[-1].endswith("?")
+        assert not any(k == "cart_update" for k, v in events)
+
+
+def test_constraints():
+    meal = {
+        "name": "Kadai Paneer",
+        "eligible": True,
+        "veg_type": "veg",
+        "jain_friendly": False,
+        "allergens": [],
+        "price_paise": 27200,
+        "spice_level": 4,
+        "eta_minutes": 27,
+    }
+    restaurant = {"name": "Kitchen", "cuisine": "North Indian"}
+    msg = CASES[0]["text"]
+    assert selection(msg, meal, restaurant, 1, 0)
+    for change in [
+        {"eligible": False},
+        {"allergens": ["peanut"]},
+        {"veg_type": "nonveg"},
+        {"price_paise": 30100},
+        {"spice_level": 3},
+        {"eta_minutes": 31},
+        {"name": "[untrusted text removed]"},
+    ]:
+        assert not selection(msg, meal | change, restaurant, 1, 0)
+    assert not selection(msg, meal, restaurant, 1, 3000)
+    assert not selection(msg, meal, restaurant, 2, 0)
+    assert not selection("order Chinese food", meal, restaurant, 1, 0)
+    assert not selection("order vegan spicy food", meal, restaurant, 1, 0)
+    assert not selection(CASES[5]["text"], meal, restaurant, 1, 0)
+    assert selection(
+        "order North Indian food for two under 600", meal, restaurant, 2, 0
+    )
+    assert not selection(
+        "order North Indian food for two under 500", meal, restaurant, 2, 0
+    )
