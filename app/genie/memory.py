@@ -95,3 +95,22 @@ def menu_for(turns: list[dict], dish_id: str) -> str | None:
                 if any(d[0] == dish_id for d in r["matching_dishes"]):
                     return r["id"]
     return None
+
+
+def usual(uid: UUID):
+    """Count orders, not portions. Most recent purchase breaks ties."""
+    with connect() as db:
+        return db.execute(
+            text("""
+            SELECT i.restaurant_id, i.dish_id,
+                   least(p.budget_paise, c.effective_budget_paise) AS cap
+            FROM orders o JOIN order_items i ON i.order_id=o.id
+            JOIN profiles p ON p.user_id=o.user_id
+            LEFT JOIN carts c ON c.user_id=o.user_id AND c.status='ACTIVE'
+            WHERE o.user_id=:u AND o.cancelled_at IS NULL
+            GROUP BY i.restaurant_id,i.dish_id,p.budget_paise,c.effective_budget_paise
+            ORDER BY count(distinct o.id) DESC,max(o.placed_at) DESC,i.dish_id
+            LIMIT 1
+        """),
+            {"u": uid},
+        ).first()

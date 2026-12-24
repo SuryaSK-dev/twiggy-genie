@@ -405,6 +405,7 @@ export default function Workspace({
     { icon: Leaf, text: "Find a vegetarian meal" },
     { icon: Sparkles, text: "Something spicy" },
     { icon: Truck, text: "Track my order" },
+    { icon: Heart, text: "Order my usual" },
   ];
   return (
     <main className="workspace" data-tab={tab}>

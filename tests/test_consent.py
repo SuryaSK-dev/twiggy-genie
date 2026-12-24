@@ -323,3 +323,34 @@ async def test_order_stream(genie, account, monkeypatch):
             "order_update"
             not in (await c.get(path, headers={"Last-Event-ID": cursor})).text
         )
+
+
+@pytest.mark.anyio
+async def test_usual(genie, account):
+    from app.cart import clear_cart, view_cart
+
+    a, uid = account()
+    b, _ = account()
+    async with client(genie, a) as c, client(genie, b) as other:
+        await send(c, "add D0618")
+        await send(c, "checkout")
+        await send(c, "yes")
+        assert (await send(other, "my usual"))["outcome"]["action"] == "must_clarify"
+        assert (await send(c, "order my usual"))["outcome"]["action"] == "usual_offer"
+        assert not view_cart(uid)["items"]
+        await send(c, "no")
+        assert "preview" not in await send(c, "yes")
+        await send(c, "my usual")
+        answer = await send(c, "yes")
+        assert "preview" in answer and "order_update" not in answer
+        assert view_cart(uid)["items"][0]["id"] == "D0618"
+        clear_cart(uid)
+        assert (await send(c, "my usual"))["outcome"]["action"] == "usual_offer"
+        with connect() as db, db.begin():
+            db.execute(
+                text("UPDATE profiles SET budget_paise=100 WHERE user_id=:u"),
+                {"u": uid},
+            )
+        assert "preview" not in await send(c, "yes")
+        assert not view_cart(uid)["items"]
+        assert (await send(c, "my usual"))["outcome"]["action"] == "must_clarify"

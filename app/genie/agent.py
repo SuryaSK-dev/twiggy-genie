@@ -24,6 +24,7 @@ from app.genie.memory import (
     recall,
     recent_orders,
     remember,
+    usual,
 )
 from app.genie.selection import (
     Constraints,
@@ -423,6 +424,47 @@ async def _turn(
                 schema["properties"]["constraints"] = Constraints.model_json_schema()
                 schema.setdefault("required", []).append("constraints")
         normalized = follow_up(message)
+        if re.fullmatch(
+            r"(?:(?:order|get me|what's|what is) )?(?:my|your|the) usual", normalized
+        ):
+            favorite = await run_in_threadpool(usual, uid)
+            reply = "I couldn't find a past order. What would you like?"
+            action = "must_clarify"
+            if favorite:
+                rid, did, cap = favorite
+                yield "tool_call", {"name": "view_cart"}
+                cart = clean(await invoke(session, "view_cart"), credential)
+                yield "tool_result", {"name": "view_cart", "data": cart}
+                yield "tool_call", {"name": "get_menu"}
+                menu = clean(
+                    await invoke(session, "get_menu", restaurant_id=rid), credential
+                )
+                yield (
+                    "tool_result",
+                    {"name": "get_menu", "restaurant_id": rid, "data": menu},
+                )
+                usual_dish = next((d for d in menu["dishes"] if d["id"] == did), None)
+                reply = "Your usual doesn't fit your current cart or requirements. What else would you like?"
+                if (
+                    usual_dish
+                    and cart.get("restaurant_id") in (None, rid)
+                    and selection(
+                        "alternative",
+                        usual_dish,
+                        {},
+                        1,
+                        cart["total_paise"],
+                        {"max_total_paise": cap},
+                        prior=[t["user"] for t in previous],
+                    )
+                ):
+                    yield "offer", {"dish_id": did, "restaurant_id": rid}
+                    action = "usual_offer"
+                    price = usual_dish["price_paise"]
+                    reply = f"Your usual is {usual_dish['name']}. Add one for Rs {price // 100}.{price % 100:02d}? Reply yes or no."
+            yield "token", {"text": reply, "action": action}
+            yield "usage", {"tokens": 0}
+            return
         if not TAINT.search(message) and re.match(
             r"^(?:swap|replace)\b|^(?:make it )?(?:less spicy|milder|more spicy|spicier|not spicy)$",
             normalized,
