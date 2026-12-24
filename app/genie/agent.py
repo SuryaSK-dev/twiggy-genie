@@ -761,11 +761,19 @@ async def _turn(
                     cart = clean(await invoke(session, "view_cart"), credential)
                     yield "tool_result", {"name": "view_cart", "data": cart}
                     if dish_id not in menus:
-                        rid = (
-                            cart.get("restaurant_id")
-                            or menu_for(previous, dish_id)
-                            or ""
-                        )
+                        # Search hits locate the menu, never authorize an addition.
+                        matching = {
+                            rid
+                            for rid, r in restaurants.items()
+                            if any(d["id"] == dish_id for d in r["matching_dishes"])
+                        }
+                        rid = next(iter(matching)) if len(matching) == 1 else ""
+                        if not matching:
+                            rid = (
+                                cart.get("restaurant_id")
+                                or menu_for(previous, dish_id)
+                                or ""
+                            )
                         if rid:
                             yield "tool_call", {"name": "get_menu"}
                             menu = clean(
