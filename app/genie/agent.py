@@ -19,11 +19,12 @@ from app.genie.context import compact
 from app.genie.llm import Model, Proposal, Providers, record_failure, step_name
 from app.genie.memory import (
     menu_for,
-    order_epoch,
     ordinal,
     recall,
+    recall_cache_clear,
     recent_orders,
     remember,
+    start_turn,
     usual,
 )
 from app.genie.selection import (
@@ -148,22 +149,43 @@ async def turn(
     request,
     preferences: list[str],
 ):
-    epoch = await run_in_threadpool(order_epoch, uid)
+    word = follow_up(message)
+    scoped = floor([clean(message, credential)])
+    scope = "session"
+    if word == "reset temporary restrictions":
+        scope = "reset"
+    elif "for this order" in word:
+        scope = "order"
+    elif "today" in word:
+        scope = "today"
+    epoch, active_diet, allergies = await run_in_threadpool(
+        start_turn, uid, scoped.diet, scoped.allergens, scope
+    )
+    if scope == "reset":
+        recall_cache_clear(uid)
+        await run_in_threadpool(invalidate_preview, uid)
+        yield "review_closed", {}
+        yield (
+            "token",
+            {"text": "Temporary restrictions cleared. Your profile rules still apply."},
+        )
+        return
     recent = recall(uid)
     previous = [t for t in recent if t.get("epoch") == epoch]
-    # Only the immediately following turn may consume this account's offer.
+    if previous:
+        old_diet, old_avoid = previous[-1]["safety"]
+        if set(old_avoid) - set(allergies) or (
+            old_diet != "nonveg" and active_diet == "nonveg"
+        ):
+            recall_cache_clear(uid)
+            previous = []
     pending = previous[-1].pop("offer", None) if previous else None
-    allergies = sorted(
-        set(
-            floor([message]).allergens + (recent[-1].get("avoid", []) if recent else [])
-        )
-    )
     # Carry limits even after the original turn leaves the eight-turn window.
     retained = previous[-1].get("limits", "") if previous else ""
     bounds = floor([retained, message])
     limits = ["allergic to " + a for a in allergies]
-    if bounds.diet != "nonveg":
-        limits.append(bounds.diet)
+    if active_diet != "nonveg":
+        limits.append(active_diet)
     if bounds.max_total_paise is not None:
         limits.append(f"budget {bounds.max_total_paise // 100}")
     if bounds.max_eta_minutes is not None:
@@ -181,7 +203,7 @@ async def turn(
     entry: dict = {
         "epoch": epoch,
         "limits": ", ".join(limits),
-        "avoid": allergies,
+        "safety": [active_diet, allergies],
         "user": clean(message, credential),
         "assistant": "",
         "results": [],

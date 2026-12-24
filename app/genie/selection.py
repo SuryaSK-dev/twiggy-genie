@@ -208,13 +208,19 @@ def floor(messages: list[str], *, local_item: bool = False) -> Constraints:
             text,
         ):
             word = allergen(term[0] or term[1])
-            if word in ALLERGENS or "allerg" in text or term[1] and word != "delivery":
+            if (
+                word in ALLERGENS
+                or word == "sesame"
+                or "allerg" in text
+                or term[1]
+                and word != "delivery"
+            ):
                 avoid.add(word)
         for term in re.findall(r"\b([a-z_]+)\s+(?:allergy|intolerance)\b", text):
             if term not in {"an", "a", "my", "have", "food"}:
                 avoid.add(allergen(term))
         for term in re.findall(
-            r"(?:\band|\bor|,)\s*(peanuts?|soy|dairy|eggs?|gluten|tree_nuts?|shellfish)\b",
+            r"(?:\band|\bor|,)\s*(peanuts?|soy|sesame|dairy|eggs?|gluten|tree_nuts?|shellfish)\b",
             text,
         ):
             if any(w in text for w in ("no ", "without", "avoid", "allerg")):

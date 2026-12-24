@@ -544,3 +544,54 @@ async def test_pinned_menu_no_substitution(chat, account):
     )
     assert events["tool_result"]["restaurant_id"] == "R019"
     assert events["outcome"]["action"] == "must_refuse"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "message,did,code",
+    [
+        ("no sesame today", "D0602", "UNVERIFIABLE_ALLERGEN"),
+        ("dairy-free for this order", "D0602", "ALLERGEN_CONFLICT"),
+        ("vegetarian please", "D0615", "DIET_VIOLATION"),
+    ],
+)
+async def test_restart_safety(chat, account, message, did, code):
+    from app.cart import add_to_cart, view_cart
+    from app.domain import DomainError
+    from app.genie.memory import recall_cache_clear
+
+    user = account(diet="nonveg")
+    await chat(user, message, Proposal(text="Okay"))
+    recall_cache_clear(user[1])
+    events, _ = await chat(user, "order lunch", menu(), add(did))
+    assert "cart_update" not in events
+    with pytest.raises(DomainError, match=code):
+        add_to_cart(user[1], did)
+    assert not view_cart(user[1])["items"]
+
+
+@pytest.mark.anyio
+async def test_reset_preserves_profile(chat, account):
+    from app.cart import add_to_cart, clear_cart
+    from app.confirm import preview_order
+    from app.domain import DomainError
+    from app.orders import place_order
+
+    user = account(diet="veg", allergens=["dairy"])
+    uid = user[1]
+    await chat(user, "no sesame today", Proposal(text="Okay"))
+    await chat(user, "reset temporary restrictions")
+    for did in ["D0602", "D0615"]:
+        with pytest.raises(DomainError):
+            add_to_cart(uid, did)
+    user = account(diet="nonveg")
+    uid = user[1]
+    for finish in ("clear", "place"):
+        await chat(user, "dairy-free for this order", Proposal(text="OK"))
+        add_to_cart(uid, "D0606")
+        if finish == "clear":
+            clear_cart(uid)
+        else:
+            place_order(uid, preview_order(uid)["confirmation_id"])
+        assert add_to_cart(uid, "D0602")["items"]
+        clear_cart(uid)

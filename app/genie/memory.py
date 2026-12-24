@@ -5,13 +5,19 @@ from uuid import UUID
 
 from sqlalchemy import text
 
+from app.cart import lock_profile
 from app.db import connect
+from app.policy import strictest
 
 _cache: OrderedDict[UUID, deque[dict]] = OrderedDict()
 
 
 def recall(uid: UUID) -> list[dict]:
     return list(_cache.get(uid, ()))
+
+
+def recall_cache_clear(uid: UUID) -> None:
+    _cache.pop(uid, None)
 
 
 def remember(uid: UUID, entry: dict) -> None:
@@ -21,18 +27,58 @@ def remember(uid: UUID, entry: dict) -> None:
         _cache.popitem(last=False)
 
 
-def order_epoch(uid: UUID) -> int:
-    # A placement or last-line deletion closes a cart, even over direct REST/MCP.
-    with connect() as db:
-        return int(
-            db.scalar(
-                text(
-                    "SELECT count(*) FROM carts WHERE user_id=:u AND status!='ACTIVE'"
-                ),
-                {"u": uid},
-            )
-            or 0
+def start_turn(
+    uid: UUID, diet: str, avoid: list[str], scope: str
+) -> tuple[int, str, list[str]]:
+    """Serialize changes with cart and placement. Never persist raw conversation."""
+    with connect() as db, db.begin():
+        lock_profile(db, uid)
+        db.execute(
+            text("""INSERT INTO genie_sessions(user_id,state) VALUES(:u,'BROWSING')
+          ON CONFLICT DO NOTHING"""),
+            {"u": uid},
         )
+        row = db.execute(
+            text("""SELECT turn_diet,turn_allergens,session_allergens,
+          CASE WHEN safety_day=(now() AT TIME ZONE 'Asia/Kolkata')::date
+          THEN today_allergens ELSE '{}'::text[] END AS today_allergens
+          FROM genie_sessions WHERE user_id=:u FOR UPDATE"""),
+            {"u": uid},
+        ).one()
+        groups = {
+            "order": row.turn_allergens,
+            "session": row.session_allergens,
+            "today": row.today_allergens,
+        }
+        if scope == "reset":
+            groups = {k: [] for k in groups}
+        else:
+            diet = strictest(row.turn_diet, diet)
+            groups[scope] = sorted(set(groups[scope] + avoid))
+        db.execute(
+            text("""UPDATE genie_sessions SET turn_diet=:diet, turn_allergens=:ord,
+           today_allergens=:day, session_allergens=:session,
+           safety_day=(now() AT TIME ZONE 'Asia/Kolkata')::date WHERE user_id=:u"""),
+            {
+                "u": uid,
+                "diet": diet,
+                "ord": groups["order"],
+                "day": groups["today"],
+                "session": groups["session"],
+            },
+        )
+        return order_epoch(db, uid), diet, sorted(set().union(*groups.values()))
+
+
+def order_epoch(db, uid: UUID) -> int:
+    # A placement or last-line deletion closes a cart, even over direct REST/MCP.
+    return int(
+        db.scalar(
+            text("SELECT count(*) FROM carts WHERE user_id=:u AND status!='ACTIVE'"),
+            {"u": uid},
+        )
+        or 0
+    )
 
 
 def recent_orders(uid: UUID) -> list[str]:

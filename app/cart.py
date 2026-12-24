@@ -4,7 +4,7 @@ from sqlalchemy import Connection, text
 
 from app.db import connect
 from app.domain import DomainError
-from app.policy import check, eta
+from app.policy import check, eta, strictest
 
 
 def lock_profile(c: Connection, uid: UUID) -> dict:
@@ -17,7 +17,27 @@ def lock_profile(c: Connection, uid: UUID) -> dict:
     )
     if not row:
         raise DomainError("UNAUTHORIZED", "Profile unavailable.", "Sign in again.")
-    return dict(row)
+    profile = dict(row)
+    safety = c.execute(
+        text("""SELECT turn_diet, session_allergens || turn_allergens ||
+        CASE WHEN safety_day=(now() AT TIME ZONE 'Asia/Kolkata')::date
+        THEN today_allergens ELSE '{}'::text[] END AS avoid
+        FROM genie_sessions WHERE user_id=:u"""),
+        {"u": uid},
+    ).first()
+    if safety:
+        profile["diet"] = strictest(profile["diet"], safety.turn_diet)
+        if safety.avoid:
+            profile["allergens"] = sorted(set(profile["allergens"] + safety.avoid))
+    return profile
+
+
+def finish_limits(c: Connection, uid: UUID) -> None:
+    c.execute(
+        text("""UPDATE genie_sessions SET turn_allergens='{}',turn_diet='nonveg'
+        WHERE user_id=:u"""),
+        {"u": uid},
+    )
 
 
 def active(c: Connection, uid: UUID) -> dict:
@@ -144,6 +164,7 @@ def mutate(
                 cart = active(c, uid)
         if not cart:
             if op == "clear":
+                finish_limits(c, uid)
                 return read_cart(c, p, cart)
             raise DomainError("EMPTY_CART", "Cart is empty.")
         args = {"u": uid, "id": cart["id"], "d": dish, "q": qty}
@@ -198,7 +219,10 @@ def mutate(
         WHERE id=:id AND user_id=:u"""),
             args,
         )
-        return read_cart(c, p, active(c, uid), op in {"add", "set", "swap"})
+        remaining = active(c, uid)
+        if not remaining:
+            finish_limits(c, uid)
+        return read_cart(c, p, remaining, op in {"add", "set", "swap"})
 
 
 def add_to_cart(

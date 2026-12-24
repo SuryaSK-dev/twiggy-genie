@@ -3,7 +3,7 @@ from uuid import UUID
 
 from sqlalchemy import text
 
-from app.cart import active, lock_profile, read_cart
+from app.cart import active, finish_limits, lock_profile, read_cart
 from app.confirm import digest, snapshot
 from app.db import connect
 from app.domain import DomainError
@@ -144,4 +144,5 @@ def place_order(
             ),
             {"u": uid, "cart": cart["id"], "now": now},
         )
+        finish_limits(c, uid)
         return dict(result)

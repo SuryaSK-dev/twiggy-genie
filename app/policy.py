@@ -24,6 +24,10 @@ DIETS = {
 }
 
 
+def strictest(*diets: str) -> str:
+    return min(diets, key=("jain", "veg", "eggetarian", "nonveg").index)
+
+
 def key(s: str) -> str:
     return re.sub(r"[\s_-]+", "_", s.strip().casefold())
 
