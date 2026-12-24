@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   Mail,
+  MapPin,
   LockKeyhole,
   Sparkles,
 } from "lucide-react";
@@ -29,6 +30,7 @@ function SignIn({ enter }: { enter: (token: string) => void }) {
     const form = new FormData(e.currentTarget);
     const profile = {
       city: form.get("city"),
+      ...(mode==="signup" ? {address:String(form.get("address")).trim()} : {}),
       diet: form.get("diet"),
       budget: Number(form.get("budget")),
       allergens: form.getAll("allergens"),
@@ -140,6 +142,14 @@ function SignIn({ enter }: { enter: (token: string) => void }) {
             )}
             {!login && (
               <>
+                {!demo && (
+                  <label>Delivery address
+                    <div className="field">
+                      <MapPin />
+                      <input required name="address" autoComplete="street-address" maxLength={500} pattern=".*\S.*" placeholder="House, street and locality" />
+                    </div>
+                  </label>
+                )}
                 <div className="duo">
                   <label>
                     City

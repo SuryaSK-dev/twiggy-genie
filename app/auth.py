@@ -63,8 +63,17 @@ class Credentials(BaseModel):
     password: str = Field(min_length=8, max_length=256)
 
 
+class SignupProfile(Profile):
+    address: str = Field(min_length=1, max_length=500, pattern=r"\S")
+
+    @field_validator("address")
+    @classmethod
+    def trim_address(cls, value: str) -> str:
+        return value.strip()
+
+
 class Signup(Credentials):
-    profile: Profile
+    profile: SignupProfile
 
 
 def save(c: Connection, uid: UUID, p: Profile) -> None:

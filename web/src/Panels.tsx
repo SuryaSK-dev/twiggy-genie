@@ -270,10 +270,12 @@ export function Tracking({
   );
 }
 export function ProfileCard({
+  address,
   diet,
   budget,
   allergens,
 }: {
+  address?: string | null;
   diet: string;
   budget: number;
   allergens: string[];
@@ -283,6 +285,7 @@ export function ProfileCard({
       <h3>
         <ShieldCheck /> Your food profile
       </h3>
+      {address && <p style={{ overflowWrap: "anywhere" }}>Deliver to {address}</p>}
       <div className="spread">
         <span>Diet</span>
         <b>

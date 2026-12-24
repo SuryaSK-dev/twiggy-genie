@@ -3,6 +3,7 @@ const base = (
 ).replace(/\/+$/, "");
 export type Profile = {
   city: string;
+  address?: string | null;
   diet: string;
   budget_paise: number;
   allergens: string[];

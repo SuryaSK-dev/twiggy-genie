@@ -104,10 +104,21 @@ def test_profiles(isolated):
 
 def test_login(isolated):
     credentials = {"email": f"{uuid4()}@example.org", "password": str(uuid4())}
+    assert (
+        client.post(
+            "/api/auth/signup", json=dict(credentials, profile=dict(base, address="  "))
+        ).status_code
+        == 422
+    )
     first = client.post(
-        "/api/auth/signup", json=dict(credentials, profile=base)
+        "/api/auth/signup",
+        json=dict(credentials, profile=dict(base, address=" 12 Test Street ")),
     ).json()["token"]
     second = client.post("/api/auth/login", json=credentials).json()["token"]
+    assert (
+        client.get("/api/profile", headers=headers(second)).json()["address"]
+        == "12 Test Street"
+    )
     assert first != second and auth.authenticate(first) == auth.authenticate(second)
     assert (
         client.post(

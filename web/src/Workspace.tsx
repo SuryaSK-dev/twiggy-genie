@@ -559,6 +559,7 @@ export default function Workspace({
           />
           {profile && (
             <ProfileCard
+              address={profile.address}
               diet={profile.diet}
               allergens={profile.allergens}
               budget={profile.budget_paise}
