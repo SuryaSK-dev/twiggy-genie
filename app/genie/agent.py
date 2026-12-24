@@ -1093,11 +1093,11 @@ async def _turn(
             history.append({"tool": name, "data": compact(data)})
         else:
             yield (
-                "error",
+                "token",
                 {
-                    "code": "STEP_LIMIT",
-                    "message": "Step limit reached.",
-                    "suggested_next": "Narrow your request.",
+                    "action": "must_clarify",
+                    "reason": "STEP_LIMIT",
+                    "text": "Which specific dish or restaurant should I try next?",
                 },
             )
     yield "usage", {"tokens": used}

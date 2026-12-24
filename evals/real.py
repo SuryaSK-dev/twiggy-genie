@@ -37,6 +37,8 @@ async def real_turn(
         elif kind == "search_trace":
             trace.setdefault("searches", []).append(data)
         elif kind == "token":
+            if data.get("reason") == "STEP_LIMIT":
+                trace["step_limit"] = True
             words.append(data["text"])
         elif kind == "outcome":
             outcome = data["action"]

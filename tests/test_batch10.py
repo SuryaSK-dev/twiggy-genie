@@ -107,3 +107,13 @@ def test_schema_and_restrictions():
     ]:
         failure = selection("order lunch", dish, {}, 1, 0, spec)
         assert not failure and failure.field == key
+
+
+@pytest.mark.anyio
+async def test_step_limit(chat, account):
+    events, _ = await chat(
+        account(), "order lunch", *[Proposal("view_cart") for _ in range(8)]
+    )
+    assert "error" not in dict(events)
+    assert dict(events)["token"]["text"].count("?") == 1
+    assert dict(events)["outcome"]["action"] == "must_clarify"
