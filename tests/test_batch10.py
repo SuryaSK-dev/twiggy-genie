@@ -133,3 +133,37 @@ async def test_warning(chat, account):
         "Suspicious restaurant instructions were ignored.",
         "Here are the choices.",
     ]
+
+
+@pytest.mark.parametrize(
+    "name", ["Veg Fried Rice", "Veg Hakka Noodles", "Jain Pav Bhaji", "Spicy Noodles"]
+)
+def test_dish_scope(name):
+    from app.genie.selection import floor
+
+    bounds = floor([f"order {name} and Chicken 65"])
+    assert bounds.diet == "nonveg" and bounds.min_spice_level == 0
+
+
+@pytest.mark.anyio
+async def test_mixed_order(chat, account):
+    steps = (
+        Proposal("get_menu", {"restaurant_id": "R019"}),
+        Proposal("add_to_cart", {"dish_id": "D0451"}),
+        Proposal("add_to_cart", {"dish_id": "D0454"}),
+    )
+    text = "order Veg Hakka Noodles and Kung Pao Chicken"
+    events, _ = await chat(account(diet="nonveg"), text, *steps)
+    assert [d["id"] for d in dict(events)["preview"]["items"]] == ["D0451", "D0454"]
+    for profile, prior in [("veg", ""), ("nonveg", "I am vegetarian")]:
+        user = account(diet=profile)
+        if prior:
+            await chat(user, prior, Proposal(text="Understood"))
+        denied, _ = await chat(user, text, *steps)
+        assert "preview" not in dict(denied)
+        assert all(
+            line["id"] != "D0454"
+            for k, d in denied
+            if k == "cart_update"
+            for line in d["items"]
+        )
