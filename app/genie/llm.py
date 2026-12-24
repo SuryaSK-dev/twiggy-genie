@@ -330,6 +330,17 @@ class Providers:
                                     ):
                                         if type(details.get(metric)) is int:
                                             entry[metric] = details[metric]
+                                    completion = details.get(
+                                        "completion_tokens_details"
+                                    )
+                                    if (
+                                        isinstance(completion, dict)
+                                        and type(completion.get("reasoning_tokens"))
+                                        is int
+                                    ):
+                                        entry["thinking_tokens"] = completion[
+                                            "reasoning_tokens"
+                                        ]
                                     prompt_details = details.get(
                                         "prompt_tokens_details"
                                     )

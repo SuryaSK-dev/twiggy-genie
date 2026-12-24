@@ -428,6 +428,7 @@ async def test_groq_policy(free, account, monkeypatch, failure):
     async with client(free, token) as c:
         await real_turn(c, free, "order paneer", Counter(), trace)
     attempts = trace["attempts"]
+    assert trace["rejected_dish_ids"] == ["D0602"]
     assert attempts[3]["provider"] == "groq" and attempts[3]["fallback"]
     assert attempts[3]["outcome"] == "ok"
     assert attempts[0]["outcome"] == (

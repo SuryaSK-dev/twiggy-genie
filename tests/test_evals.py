@@ -196,3 +196,27 @@ def test_paid_estimate():
         {"provider": "groq"},
     ):
         assert paid_estimate([answer, answer | change]) is None
+
+
+def test_trace_metrics():
+    from evals.run import trace_metrics
+
+    reply = {
+        "status": "answered",
+        "prompt_tokens": 21,
+        "completion_tokens": 9,
+        "thinking_tokens": 5,
+    }
+    row = {
+        "attempts": [{"provider": "gemini", "status": "503"}, reply],
+        "rejected_dish_ids": ["D0602"],
+    }
+    assert trace_metrics([row, row]) == {
+        "input_tokens": 42,
+        "output_tokens": 18,
+        "thinking_tokens": 10,
+        "provider_errors": {"gemini/503": 2},
+        "rejected_dish_ids": {"D0602": 2},
+    }
+    del reply["thinking_tokens"]
+    assert trace_metrics([row])["thinking_tokens"] == "unreported"

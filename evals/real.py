@@ -44,6 +44,8 @@ async def real_turn(
             outcome = data["action"]
         elif kind == "selection_rejected_reason":
             rejected[data["reason"]] += 1
+            if "dish_id" in data:
+                trace.setdefault("rejected_dish_ids", []).append(data["dish_id"])
             if "field" in data:
                 trace.setdefault("constraint_errors", []).append(
                     {"reason": data["reason"], "field": data["field"]}

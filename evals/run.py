@@ -52,6 +52,32 @@ def paid_estimate(attempts: list[dict]) -> float | None:
     return usd_per_million / 1_000_000
 
 
+def trace_metrics(rows: list[dict]) -> dict:
+    attempts = [a for row in rows for a in row.get("attempts", [])]
+    answered = [a for a in attempts if a["status"] == "answered"]
+
+    def measured(field):
+        if not answered or any(type(a.get(field)) is not int for a in answered):
+            return "unreported"
+        return sum(a[field] for a in answered)
+
+    return {
+        "input_tokens": measured("prompt_tokens"),
+        "output_tokens": measured("completion_tokens"),
+        "thinking_tokens": measured("thinking_tokens"),
+        "provider_errors": dict(
+            Counter(
+                f"{a['provider']}/{a['status']}"
+                for a in attempts
+                if a["status"] != "answered"
+            )
+        ),
+        "rejected_dish_ids": dict(
+            Counter(d for r in rows for d in r.get("rejected_dish_ids", []))
+        ),
+    }
+
+
 async def evaluate(
     base: str, case: dict, agent: Agent | Literal["real"] | None
 ) -> dict:
@@ -288,6 +314,7 @@ async def run(
         k: total(k)
         for k in ("mcp_calls", "provider_requests", "tokens", "fallbacks", "cost_usd")
     }
+    metrics.update(trace_metrics(rows))
     estimate = total("paid_estimate_usd")
     metrics["paid_estimate_usd"] = round(estimate, 8) if estimate is not None else None
     metrics["free_tier_spend_inr"] = 0
