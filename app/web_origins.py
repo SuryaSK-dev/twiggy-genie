@@ -33,5 +33,10 @@ def configure_cors(app: FastAPI) -> None:
         CORSMiddleware,
         allow_origins=configured_origins(),
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-        allow_headers=["Authorization", "Content-Type", "MCP-Protocol-Version"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "MCP-Protocol-Version",
+            "Last-Event-ID",
+        ],
     )

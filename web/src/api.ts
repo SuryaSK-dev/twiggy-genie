@@ -79,14 +79,16 @@ export function errorText(e: unknown) {
 }
 
 export function api(token: string, expired: () => void) {
-  async function request(path: string, method = "GET", body?: unknown) {
+  async function request(path: string, method = "GET", body?: unknown, signal?: AbortSignal, cursor?: string) {
     const headers = new Headers();
+    if (cursor) headers.set("Last-Event-ID", cursor);
     if (token) headers.set("Authorization", "Bearer " + token);
     if (body !== undefined) headers.set("Content-Type", "application/json");
     if (path === "/mcp")
       headers.set("Accept", "application/json, text/event-stream");
     const res = await fetch(base + path, {
       method,
+      signal,
       headers,
       body: JSON.stringify(body),
       redirect: "error",
@@ -136,6 +138,15 @@ export function api(token: string, expired: () => void) {
     review_id: string | null,
   ) {
     const response = await request("/api/genie/chat", "POST", { message, review_id });
+    await stream(response, emit, true);
+  }
+  async function track(id: string, signal: AbortSignal, cursor: string, onOrder: (order: Order, cursor: string) => void) {
+    const response = await request("/api/genie/orders/" + encodeURIComponent(id) + "/events", "GET", undefined, signal, cursor);
+    await stream(response, (kind, data, eventId) => {
+      if (kind === "order_update") onOrder(data as Order, eventId || "");
+    }, false);
+  }
+  async function stream(response: Response, emit: (kind: string, data: unknown, eventId?: string) => void, requireDone: boolean) {
     const reader = response.body
       ?.pipeThrough(new TextDecoderStream())
       .getReader();
@@ -164,11 +175,11 @@ export function api(token: string, expired: () => void) {
           .map((l) => l.slice(5).trimStart())
           .join("\n");
         if (kind === "done") done = true;
-        emit(kind, value ? JSON.parse(value) : null);
+        emit(kind, value ? JSON.parse(value) : null, lines.find(l => l.startsWith("id:"))?.slice(3).trim());
       }
     }
-    if (!done)
+    if (requireDone && !done)
       throw new Error("Chat was interrupted. Check your cart before retrying.");
   }
-  return { json, read, chat };
+  return { json, read, chat, track };
 }

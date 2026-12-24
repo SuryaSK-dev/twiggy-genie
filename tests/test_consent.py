@@ -291,3 +291,35 @@ async def test_stale_text_review(genie, account):
         assert "order_update" not in response.text
         await c.patch("/api/cart/items/D0618", json={"quantity": 2})
         assert "order_update" not in await send(c, "yes")
+
+
+@pytest.mark.anyio
+async def test_order_stream(genie, account, monkeypatch):
+    from app.tracking import cancel_order
+
+    monkeypatch.setattr("app.genie.api.TRACK_INTERVAL", 0.1)
+    a, uid = account()
+    b, _ = account()
+    async with client(genie, a) as c, client(genie, b) as other:
+        await send(c, "add D0618")
+        await send(c, "checkout")
+        oid = (await send(c, "yes"))["order_update"]["order_id"]
+        path = f"/api/genie/orders/{oid}/events"
+        assert (await other.get(path)).json()["code"] == "ORDER_NOT_FOUND"
+        assert (await c.get(path, headers={"Authorization": ""})).status_code == 401
+        async with c.stream("GET", path) as response:
+            assert response.headers["content-type"].startswith("text/event-stream")
+            stages = []
+            async for line in response.aiter_lines():
+                assert a not in line
+                if line.startswith("id: "):
+                    cursor = line[4:]
+                if line.startswith("data: "):
+                    stages.append(json.loads(line[6:])["status"])
+                    if len(stages) == 1:
+                        cancel_order(uid, oid)
+            assert stages == ["PLACED", "CANCELLED"]
+        assert (
+            "order_update"
+            not in (await c.get(path, headers={"Last-Event-ID": cursor})).text
+        )

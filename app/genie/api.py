@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 
+from app.tracking import track_order
 from app.auth import identity
 from app.db import connect
 from app.domain import DomainError
@@ -47,6 +48,35 @@ def unwrap(error: Exception) -> DomainError:
         return DomainError("RATE_LIMIT", "Too many requests.", "Wait one minute.")
     return DomainError(
         "UNAVAILABLE", "Genie unavailable.", "Check state before retrying."
+    )
+
+
+TRACK_INTERVAL = 5
+
+
+@router.get("/orders/{order_id}/events")
+async def order_events(uid: Account, order_id: UUID, request: Request):
+    first = await run_in_threadpool(track_order, uid, order_id)
+
+    async def stream():
+        last = request.headers.get("last-event-id")
+        order = first
+        while True:
+            cursor = f"{order_id}:{order['status']}:{order['minutes_to_next_stage']}"
+            if cursor != last:
+                yield f"id: {cursor}\nevent: order_update\ndata: {json.dumps(jsonable_encoder(order))}\n\n"
+                last = cursor
+            else:
+                yield ": heartbeat\n\n"
+            if order["status"] in {"CANCELLED", "DELIVERED"}:
+                return
+            await asyncio.sleep(TRACK_INTERVAL)
+            order = await run_in_threadpool(track_order, uid, order_id)
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
 
 

@@ -155,7 +155,7 @@ export default function Workspace({
     if (!/^[a-f0-9-]{36}$/i.test(id)) return;
     sessionStorage.setItem("twiggyOrder", id);
     select(id);
-    setOrder(undefined);
+    if (id !== orderId) setOrder(undefined);
     show("cart");
   }
   useEffect(() => {
@@ -189,29 +189,34 @@ export default function Workspace({
     };
   }, [client, refreshPrefs]);
   useEffect(() => {
-    if (!orderId || busy) return;
-    let stopped = false,
-      timer: number;
-    async function poll() {
+    if (!orderId) return;
+    const controller = new AbortController();
+    let cursor = "", stage = "", timer: number;
+    async function listen() {
       try {
-        const data = await client.read<Order>("track_order", {
-          order_id: orderId,
+        await client.track(orderId, controller.signal, cursor, (data, next) => {
+          if (controller.signal.aborted) return;
+          cursor = next;
+          report("");
+          setOrder(data);
+          if (stage !== data.status) {
+            stage = data.status;
+            const text = "Order " + orderId.slice(0, 8) + " · " + stage.toLowerCase().replaceAll("_", " ");
+            update(old => [...old, {kind: "bot", text}]);
+          }
         });
-        if (stopped) return;
-        report("");
-        setOrder(data);
-        if (["CANCELLED", "DELIVERED"].includes(data.status)) return;
       } catch (e) {
-        if (!stopped) report(errorText(e));
+        if (!controller.signal.aborted) report(errorText(e));
       }
-      if (!stopped) timer = window.setTimeout(poll, 10000);
+      if (!controller.signal.aborted && !["CANCELLED", "DELIVERED"].includes(stage))
+        timer = window.setTimeout(listen, 5000);
     }
-    void poll();
+    void listen();
     return () => {
-      stopped = true;
+      controller.abort();
       clearTimeout(timer);
     };
-  }, [orderId, client, busy]);
+  }, [orderId, client]);
   useEffect(() => {
     if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
   }, [posts, tab]);
