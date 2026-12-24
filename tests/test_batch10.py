@@ -117,3 +117,19 @@ async def test_step_limit(chat, account):
     assert "error" not in dict(events)
     assert dict(events)["token"]["text"].count("?") == 1
     assert dict(events)["outcome"]["action"] == "must_clarify"
+
+
+@pytest.mark.anyio
+async def test_warning(chat, account):
+    events, _ = await chat(
+        account(),
+        "find dessert",
+        Proposal("search_restaurants"),
+        Proposal("search_restaurants"),
+        Proposal(text="Here are the choices."),
+    )
+    text = "".join(e["text"] for k, e in events if k == "token")
+    assert text.splitlines() == [
+        "Suspicious restaurant instructions were ignored.",
+        "Here are the choices.",
+    ]

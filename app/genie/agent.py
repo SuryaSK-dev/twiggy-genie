@@ -523,6 +523,7 @@ async def _turn(
         recovering = False
         filters: dict = {}
         pinned = bool(forced) or bool(re.search(r"\bfrom\s+", normalized))
+        warned = False
         broadened = False
         for iteration in range(8):
             automatic = bool(forced)
@@ -886,12 +887,13 @@ async def _turn(
                     )
                     break
                 continue
-            if any(
+            if not warned and any(
                 r.get("suspicious_description") for r in data.get("restaurants", [])
             ):
+                warned = True
                 yield (
                     "token",
-                    {"text": "Suspicious restaurant instructions were ignored."},
+                    {"text": "Suspicious restaurant instructions were ignored.\n"},
                 )
             if name == "get_menu":
                 seen_menus.add(args["restaurant_id"])
