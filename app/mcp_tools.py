@@ -9,7 +9,7 @@ from uuid import UUID
 
 from mcp import types
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from app.cart import add_to_cart, view_cart
@@ -59,15 +59,22 @@ class Eligible(BaseModel):
 
 
 class Match(BaseModel):
-    veg_type: str
-    spice_level: int
-    allergens: list[str]
+    veg_type: str | None
+    spice_level: int | None
+    allergens: list[str] | None
     eta_minutes: int
     id: str
     name: str
     price_paise: int
     eligible: bool
     reason: str | None
+
+    @model_validator(mode="after")
+    def block_unknown(self):
+        if self.allergens is None or self.veg_type is None or self.spice_level is None:
+            self.eligible = False
+            self.reason = self.reason or "UNKNOWN_DISH_DATA"
+        return self
 
 
 class Restaurant(Eligible):
@@ -77,13 +84,9 @@ class Restaurant(Eligible):
     min_eta_minutes: int
 
 
-class Dish(Eligible):
-    price_paise: int
-    spice_level: int
-    veg_type: str
+class Dish(Match):
+    rating: float
     jain_friendly: bool
-    allergens: list[str]
-    eta_minutes: int
 
 
 class Restaurants(BaseModel):

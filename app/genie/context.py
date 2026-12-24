@@ -15,12 +15,22 @@ FIELDS = (
 MAX_CHARS = 3600
 
 
+def eligible(d: dict) -> bool:
+    return bool(d["eligible"]) and (
+        "price_paise" not in d
+        or all(d.get(k) is not None for k in ("allergens", "veg_type", "spice_level"))
+    )
+
+
 def ranked(items: list[dict]) -> list[dict]:
-    return sorted(items, key=lambda item: not item["eligible"])
+    return sorted(items, key=lambda item: not eligible(item))
 
 
 def row(d: dict) -> list:
-    return [d[key] for key in FIELDS[:-1]] + [",".join(d["allergens"])]
+    return [d[key] for key in FIELDS[:-2]] + [
+        eligible(d),
+        None if d["allergens"] is None else ",".join(d["allergens"]),
+    ]
 
 
 def compact(data: dict) -> dict:

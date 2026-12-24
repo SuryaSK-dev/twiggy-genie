@@ -326,3 +326,31 @@ async def test_discovery(host, account):
         assert (await call(s, "cancel_order", order_id=order["order_id"], unused=True))[
             "minutes_to_next_stage"
         ] is None
+
+
+@pytest.mark.anyio
+async def test_unknown_matching_dish(host, account, monkeypatch):
+    from app import catalogue as source
+    from app.genie.context import compact
+
+    original = source.catalogue_for
+
+    def unknown(*args, **kwargs):
+        rows = original(*args, **kwargs)
+        for restaurant in rows:
+            for dish in restaurant["matching_dishes"]:
+                dish.update(allergens=None, eligible=True, reason=None)
+        return rows
+
+    monkeypatch.setattr(source, "catalogue_for", unknown)
+    token, _ = account()
+    async with session(host, token) as mcp:
+        data = await call(mcp, "search_restaurants", query="Kadai Paneer")
+    match = next(d for r in data["restaurants"] for d in r["matching_dishes"])
+    assert (
+        match["allergens"] is None
+        and not match["eligible"]
+        and match["reason"] == "UNKNOWN_DISH_DATA"
+    )
+    packed = next(d for r in compact(data)["restaurants"] for d in r["matching_dishes"])
+    assert packed[-2:] == [False, None]
