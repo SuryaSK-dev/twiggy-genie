@@ -269,6 +269,20 @@ class Providers:
                                 )
                                 if "total_tokens" in (data.get("usage") or {}):
                                     entry["tokens"] = usage
+                                    details = data["usage"]
+                                    for metric in (
+                                        "prompt_tokens",
+                                        "completion_tokens",
+                                    ):
+                                        if type(details.get(metric)) is int:
+                                            entry[metric] = details[metric]
+                                    prompt_details = details.get(
+                                        "prompt_tokens_details"
+                                    )
+                                    if isinstance(
+                                        prompt_details, dict
+                                    ) and prompt_details.get("cached_tokens"):
+                                        entry["cached"] = True
                                 if msg.get("tool_calls"):
                                     step_name.set("decode_tool_arguments")
                                     batch = []

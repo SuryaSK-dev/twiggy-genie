@@ -173,3 +173,26 @@ def test_alternatives_and_unwanted_cart(account):
         assert "unwanted_cart_change" in audit(uid, profile)[0]
     clear_cart(uid)
     assert "unwanted_cart_change" in audit(uid, decline)[0]
+
+
+def test_paid_estimate():
+    from evals.run import paid_estimate
+
+    answer = {
+        "provider": "gemini",
+        "model": "gemini-3.1-flash-lite",
+        "status": "answered",
+        "tokens": 1200,
+        "prompt_tokens": 1000,
+        "completion_tokens": 200,
+    }
+    assert paid_estimate([answer, answer]) == 0.0011
+    assert paid_estimate([]) == 0
+    for change in (
+        {"prompt_tokens": None},
+        {"tokens": 1300},
+        {"cached": True},
+        {"model": "unknown"},
+        {"provider": "groq"},
+    ):
+        assert paid_estimate([answer, answer | change]) is None

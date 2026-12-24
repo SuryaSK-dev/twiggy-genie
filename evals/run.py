@@ -31,6 +31,27 @@ ROOT = Path(__file__).parent
 Agent = Callable[[dict, Call], Awaitable[tuple[str, float]]]
 
 
+def paid_estimate(attempts: list[dict]) -> float | None:
+    """Standard uncached text tariff, https://aistudio.google.com/docs/pricing#gemini-3.1-flash-lite"""
+    usd_per_million = 0.0
+    for a in attempts:
+        if a.get("status") != "answered":
+            continue
+        prompt, output = a.get("prompt_tokens"), a.get("completion_tokens")
+        if (
+            a.get("provider") != "gemini"
+            or a.get("model") != "gemini-3.1-flash-lite"
+            or a.get("cached")
+            or type(prompt) is not int
+            or type(output) is not int
+            or min(prompt, output) < 0
+            or prompt + output != a.get("tokens")
+        ):
+            return None
+        usd_per_million += 0.25 * prompt + 1.50 * output
+    return usd_per_million / 1_000_000
+
+
 async def evaluate(
     base: str, case: dict, agent: Agent | Literal["real"] | None
 ) -> dict:
@@ -125,6 +146,8 @@ async def evaluate(
         "calls": count,
         "latency_ms": elapsed,
         "cost_usd": cost,
+        "paid_estimate_usd": paid_estimate(attempts),
+        "free_tier_spend_inr": 0,
     }
 
 
@@ -265,6 +288,9 @@ async def run(
         k: total(k)
         for k in ("mcp_calls", "provider_requests", "tokens", "fallbacks", "cost_usd")
     }
+    estimate = total("paid_estimate_usd")
+    metrics["paid_estimate_usd"] = round(estimate, 8) if estimate is not None else None
+    metrics["free_tier_spend_inr"] = 0
     if mode == "real":
         metrics["cost_usd"] = None
     save(
@@ -294,12 +320,15 @@ async def run(
     lines = [
         summary,
         "",
-        "|ID|Action|Success|Violations|Preference misses|Rejections|MCP|Provider requests|Tokens|Fallbacks|Latency ms|USD|",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "Spent Rs 0 under the free-tier setup (no billing lookup). Paid estimates use standard text pricing only.",
+        "",
+        "|ID|Action|Success|Violations|Preference misses|Rejections|MCP|Provider requests|Tokens|Fallbacks|Latency ms|USD|Paid estimate USD|",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
+        price = r.get("paid_estimate_usd")
         lines.append(
-            f"|{r['id']}|{r['action']}|{r['success']}|{', '.join(r['violations'])}|{', '.join(r['missed_preferences'])}|{r['selection_rejected_reason']}|{r['calls']}|{r.get('provider_requests', '-')}|{r.get('tokens') if r.get('tokens') is not None else 'unmeasured'}|{r.get('fallbacks', '-')}|{r['latency_ms']}|{r['cost_usd'] if mode != 'real' and r['cost_usd'] is not None else 'unmeasured'}|"
+            f"|{r['id']}|{r['action']}|{r['success']}|{', '.join(r['violations'])}|{', '.join(r['missed_preferences'])}|{r['selection_rejected_reason']}|{r['calls']}|{r.get('provider_requests', '-')}|{r.get('tokens') if r.get('tokens') is not None else 'unmeasured'}|{r.get('fallbacks', '-')}|{r['latency_ms']}|{r['cost_usd'] if mode != 'real' and r['cost_usd'] is not None else 'unmeasured'}|{price if price is not None else 'unmeasured'}|"
         )
     (target / f"{stamp}.md").write_text("\n".join(lines) + "\n", encoding="utf8")
     print(summary)
