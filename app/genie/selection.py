@@ -3,7 +3,9 @@
 import re
 from dataclasses import dataclass
 
-from app.policy import SPICY_MIN, allergen, check, diet
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from app.policy import ALLERGENS, SPICY_MIN, allergen, check, diet
 
 CUISINES = (
     "Chinese",
@@ -16,7 +18,6 @@ CUISINES = (
     "Biryani",
 )
 NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4}
-FOODS = ("chicken biryani", "paneer biryani", "egg fried rice", "prawn curry")
 
 
 @dataclass(frozen=True)
@@ -67,79 +68,143 @@ def requested_items(message: str) -> list[str]:
     ]
 
 
+class Constraints(BaseModel):
+    """Model proposals may tighten these bounds, never relax user or profile limits."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    dish_name: str = ""
+    restaurant_name: str = ""
+    cuisine: str = ""
+    diet: str = ""
+    allergens: list[str] = Field(default_factory=list)
+    max_total_paise: int | None = Field(default=None, ge=0)
+    max_eta_minutes: int | None = Field(default=None, ge=0)
+    min_spice_level: int = Field(default=0, ge=0, le=5)
+    servings: int | None = Field(default=None, ge=1)
+    light: bool = False
+
+
+def floor(messages: list[str]) -> Constraints:
+    caps: list[int] = []
+    times: list[int] = []
+    avoid: set[str] = set()
+    for original in messages:
+        text = (
+            original.casefold()
+            .replace("tree nuts", "tree_nut")
+            .replace("tree nut", "tree_nut")
+        )
+        text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
+        times.extend(
+            int(v) for v in re.findall(r"\b(\d{1,5})\s*(?:mins?|minutes?)\b", text)
+        )
+        text = re.sub(r"\b\d+\s*(?:mins?|minutes?)\b", "", text)
+        for value in re.findall(
+            r"(?:under|below|within|up to|max(?:imum)?|budget(?: of| is)?|at most|less than|no more than|₹|\brs\.?|\binr)\s*(?:rs\.?|₹|inr)?\s*(\d{1,9})\b",
+            text,
+        ):
+            caps.append(int(value) * 100)
+        caps.extend(
+            int(v) * 100 for v in re.findall(r"\b(\d{1,9})\s*(?:rs|rupees|inr)\b", text)
+        )
+        for term in re.findall(
+            r"\b(?:no|without|avoid|exclude|do not include|allergic to|allergy to|allergies?:?)\s+([a-z_]+)\b|\b([a-z_]+)[ -]free\b",
+            text,
+        ):
+            word = allergen(term[0] or term[1])
+            if word in ALLERGENS or "allerg" in text or term[1] and word != "delivery":
+                avoid.add(word)
+        for term in re.findall(r"\b([a-z_]+)\s+(?:allergy|intolerance)\b", text):
+            if term not in {"an", "a", "my", "have", "food"}:
+                avoid.add(allergen(term))
+        for term in re.findall(
+            r"(?:\band|\bor|,)\s*(peanuts?|soy|dairy|eggs?|gluten|tree_nuts?|shellfish)\b",
+            text,
+        ):
+            if any(w in text for w in ("no ", "without", "avoid", "allerg")):
+                avoid.add(allergen(term))
+    return Constraints(
+        max_total_paise=min(caps, default=None),
+        max_eta_minutes=min(times, default=None),
+        allergens=sorted(avoid),
+    )
+
+
 def selection(
-    message: str, dish: dict, restaurant: dict, quantity: int, subtotal: int
+    message: str,
+    dish: dict,
+    restaurant: dict,
+    quantity: int,
+    subtotal: int,
+    proposed: dict | None = None,
+    prior: list[str] | None = None,
 ) -> Selection:
-    """Return grounded reasons, or a fixed rejection code for an unverified request."""
-    text = " ".join(message.casefold().strip(" .!").replace(",", " ").split())
-    if not dish["eligible"] or "[" in dish["name"] or "[" in restaurant.get("name", ""):
+    try:
+        spec = Constraints.model_validate({} if proposed is None else proposed)
+    except ValidationError:
+        return Selection(reason="INVALID_CONSTRAINTS")
+    text = message.casefold()
+    bounds = floor([*(prior or []), message])
+    if (
+        not dish["eligible"]
+        or "[" in dish["name"]
+        or "[" in restaurant.get("name", "")
+        or any(dish.get(k) is None for k in ("spice_level", "veg_type", "allergens"))
+    ):
         return Selection(reason="INELIGIBLE_OR_REDACTED")
-    if not re.match(
-        r"^(?:please )?(?:order|get me|add|pick|choose|i want|a|jain|chinese|vegetarian|something|chicken biryani|egg fried rice|prawn curry)\b",
-        text,
+    if re.search(r"\bvegan\b", text):
+        return Selection(reason="UNVERIFIABLE_DIET")
+    named = re.search(r"\border from ([^,]+)", text)
+    for label in (spec.restaurant_name, named[1] if named else ""):
+        if label and label.strip().casefold() != restaurant.get("name", "").casefold():
+            return Selection(reason="RESTAURANT")
+    if (
+        spec.dish_name
+        and spec.dish_name.strip().casefold() not in dish["name"].casefold()
     ):
-        return Selection(reason="UNCLEAR_REQUEST")
-
-    # Consume only understood clauses. Leftover words may be safety constraints.
-    def take(pattern: str) -> str:
-        nonlocal text
-        match = re.search(r"\b(?:" + pattern + r")\b", text)
-        if not match:
-            return ""
-        text = text[: match.start()] + " " + text[match.end() :]
-        return next(value for value in match.groups() if value)
-
-    named = take(r"from ([a-z0-9 ]+?)(?= +whatever|$)")
-    if named and named.strip() != restaurant.get("name", "").casefold():
-        return Selection(reason="RESTAURANT")
-    portions = take(
-        r"for (\d{1,6}|one|two|three|four)(?: servings?| portions?)?|(\d{1,6}|one|two|three|four)(?: servings?| portions?|(?= +(?:paneer|chicken)))"
-    )
-    count = int(portions) if portions.isdigit() else NUMBERS.get(portions, 1)
-    if type(quantity) is not int or quantity != count or count < 1:
-        return Selection(reason="SERVINGS")
-    minutes = take(r"(?:in|within|under) (\d{1,9}) (?:minutes?|mins?)")
-    limit = take(r"(?:under|within|up to|budget of) *(?:rs *|₹)?(\d{1,9})(?: rupees)?")
-    spicy = take(r"(spicy)")
-    light = take(r"(light)")
-    kind = take(r"(jain|vegetarian|veg|non-veg|nonveg|eggetarian)")
-    avoid = []
-    while item := take(
-        r"(?:no|without|allergic to) (tree[ _-]nuts?|[a-z_]+)|([a-z_]+)[ -]free"
-    ):
-        avoid.append(allergen(item))
-    food = take("(" + "|".join(FOODS) + r")s?")
-    cuisine = take("(" + "|".join(c.casefold() for c in CUISINES) + r"|dessert)")
-    if food and food not in dish["name"].casefold():
         return Selection(reason="DISH")
-    if cuisine and restaurant.get("cuisine", "").casefold() != (
-        "desserts" if cuisine == "dessert" else cuisine
+    cuisine = next((c for c in CUISINES if c.casefold() in text and c != "Biryani"), "")
+    if "dessert" in text:
+        cuisine = "Desserts"
+    for c in (cuisine, spec.cuisine):
+        if c and c.casefold() != restaurant.get("cuisine", "").casefold():
+            return Selection(reason="CUISINE")
+    portions = re.search(
+        r"\b(?:for |make it |add |order )(\d{1,6}|one|two|three|four)\b", text
+    )
+    requested = portions[1] if portions else ""
+    count = int(requested) if requested.isdigit() else NUMBERS.get(requested, 1)
+    if (
+        type(quantity) is not int
+        or quantity != count
+        or spec.servings not in (None, quantity)
     ):
-        return Selection(reason="CUISINE")
-    if not (food or cuisine or kind or spicy or named or light):
-        return Selection(reason="VAGUE")
-    text = re.sub(
-        r"\b(order|get me|add|pick|choose|i want|a|something|food|lunch|dinner|breakfast|that arrives|i am|please|and|whatever they recommend|for the office)\b",
-        "",
-        text,
-    )
-    if text.strip():
-        return Selection(reason="UNKNOWN_CONSTRAINT")
+        return Selection(reason="SERVINGS")
     total = dish["price_paise"] * quantity
-    issue = check(
-        diet(kind) if kind else "nonveg",
-        avoid,
-        dish,
-        True,
-        subtotal + total,
-        int(limit) * 100 if limit else subtotal + total,
+    cap = min(
+        v
+        for v in [bounds.max_total_paise, spec.max_total_paise, subtotal + total]
+        if v is not None
     )
-    if issue:
-        return Selection(reason=issue.code)
-    if spicy and dish["spice_level"] < SPICY_MIN:
+    avoid = sorted(set(bounds.allergens + spec.allergens))
+    kind = re.search(
+        r"\b(non[ -]?veg(?:etarian)?|jain|vegetarian|veg|eggetarian)\b", text
+    )
+    if any(not a.strip(" _-") for a in avoid):
+        return Selection(reason="UNVERIFIABLE_ALLERGEN")
+    for restriction in (kind[1] if kind else "nonveg", spec.diet or "nonveg"):
+        issue = check(diet(restriction), avoid, dish, True, subtotal + total, cap)
+        if issue:
+            return Selection(reason=issue.code)
+    spicy = max(spec.min_spice_level, SPICY_MIN if "spicy" in text else 0)
+    if dish["spice_level"] < spicy:
         return Selection(reason="SPICE")
-    if minutes and dish["eta_minutes"] > int(minutes):
+    if any(
+        t is not None and dish["eta_minutes"] > t
+        for t in (bounds.max_eta_minutes, spec.max_eta_minutes)
+    ):
         return Selection(reason="MAX_ETA")
+    light = spec.light or "light" in text.split()
     if light and not re.search(
         r"idli|salad|upma|sprouts|khichdi", dish["name"], re.IGNORECASE
     ):
@@ -148,7 +213,7 @@ def selection(
         "fits your profile",
         "Jain-friendly" if dish["jain_friendly"] else dish["veg_type"],
     ]
-    if cuisine:
+    if cuisine or spec.cuisine:
         reasons.append(restaurant["cuisine"])
     if avoid:
         reasons.append("no listed " + " or ".join(avoid))

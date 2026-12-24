@@ -1,18 +1,28 @@
 import logging
 import os
 import re
+from collections import deque
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from starlette.concurrency import run_in_threadpool
 
 from app.domain import DomainError
 from app.genie.context import compact
-from app.genie.llm import Model, Providers
-from app.genie.selection import Selection, requested_items, selection
+from app.genie.llm import Model, Proposal, Providers
+from app.genie.memory import menu_for, ordinal, recall, recent_orders, remember
+from app.genie.selection import (
+    Constraints,
+    Selection,
+    floor,
+    requested_items,
+    selection,
+)
 
 ALLOW = {"search_restaurants", "get_menu", "view_cart", "add_to_cart", "track_order"}
 HARNESS = {"request_checkout", "request_cancel"}
@@ -119,7 +129,36 @@ async def turn(
     request,
     preferences: list[str],
 ):
+    previous = recall(uid)
+    entry: dict = {"user": clean(message, credential), "assistant": "", "results": []}
+    async for kind, data in _turn(
+        uid, credential, message, model, request, preferences, previous
+    ):
+        if kind == "token":
+            entry["assistant"] += clean(data["text"], credential)
+        elif kind == "tool_result":
+            entry["results"].append({**data, "data": compact(data["data"])})
+        elif kind == "usage":
+            remember(uid, clean(entry, credential))
+        yield kind, data
+
+
+def follow_up(text: str) -> str:
+    return text.strip().casefold().rstrip(" .?!")
+
+
+async def _turn(
+    uid: UUID,
+    credential: str,
+    message: str,
+    model: Model,
+    request,
+    preferences: list[str],
+    previous: list[dict],
+):
     history: list[dict] = [{"preferences": preferences}] if preferences else []
+    if previous:
+        history.append({"previous_turns": previous})
     observed: list[dict] = []
     restaurants: dict[str, dict] = {}
     menus: dict[str, tuple[str, dict]] = {}
@@ -127,7 +166,7 @@ async def turn(
     added: set[str] = set()
     used = 0
     async with channel(credential) as session:
-        tools = [
+        tools: list[dict] = [
             {
                 "type": "function",
                 "function": {
@@ -157,9 +196,78 @@ async def turn(
                     },
                 }
             )
+        for tool in tools:
+            fn = tool["function"]
+            if fn["name"] == "add_to_cart":
+                schema = fn["parameters"]
+                schema["properties"]["constraints"] = Constraints.model_json_schema()
+                schema.setdefault("required", []).append("constraints")
+        normalized = follow_up(message)
+        forced: deque[Proposal] = deque()
+        order_action = {
+            "track my order": "track_order",
+            "where is my order": "track_order",
+            "where's my order": "track_order",
+            "cancel my order": "request_cancel",
+        }.get(normalized)
+        if order_action:
+            orders = await run_in_threadpool(recent_orders, uid)
+            if len(orders) != 1:
+                yield (
+                    "token",
+                    {
+                        "text": "Which order ID do you mean?"
+                        if orders
+                        else "No recent order found. Which order ID should I use?"
+                    },
+                )
+                yield "usage", {"tokens": 0}
+                return
+            message = (
+                "cancel " if order_action == "request_cancel" else "track "
+            ) + orders[0]
+            forced.append(Proposal(order_action))
+        position = re.fullmatch(
+            r"(?:add |order )?(?:the )?(first|second|third)(?: one)?", normalized
+        )
+        if position:
+            target = ordinal(previous, ["first", "second", "third"].index(position[1]))
+            if not target:
+                yield "token", {"text": "Which menu do you mean?"}
+                yield "usage", {"tokens": 0}
+                return
+            rid, did = target
+            forced.append(Proposal("get_menu", {"restaurant_id": rid}))
+            if did:
+                forced.append(Proposal("add_to_cart", {"dish_id": did}))
+        if normalized in {"make it two", "make it 2"}:
+            yield "tool_call", {"name": "view_cart"}
+            cart = clean(await invoke(session, "view_cart"), credential)
+            if len(cart["items"]) != 1:
+                yield "token", {"text": "Which dish or cart item do you mean?"}
+                yield "usage", {"tokens": 0}
+                return
+            forced.extend(
+                [
+                    Proposal("get_menu", {"restaurant_id": cart["restaurant_id"]}),
+                    Proposal(
+                        "add_to_cart",
+                        {
+                            "dish_id": cart["items"][0]["id"],
+                            "mode": "set",
+                            "quantity": 2,
+                        },
+                    ),
+                ]
+            )
         for _ in range(8):
-            step = await model.propose(
-                str(uid), clean(message, credential), tools, history
+            automatic = bool(forced)
+            step = (
+                forced.popleft()
+                if forced
+                else await model.propose(
+                    str(uid), clean(message, credential), tools, history
+                )
             )
             used += step.tokens
             name, args = step.name, step.args
@@ -191,6 +299,9 @@ async def turn(
                     },
                 )
                 break
+            if normalized in {"something nice", "order something", "yes"}:
+                yield "token", {"text": "Which dish or cart item do you mean?"}
+                break
             if name in {"request_cancel", "track_order"}:
                 # Bind the target locally. Never send user-supplied UUIDs to a provider.
                 match = re.fullmatch(
@@ -204,6 +315,20 @@ async def turn(
                 args = {"order_id": match[2]}
             multi = len(items) > 1
             item = items[len(added)]
+            if name == "add_to_cart" and normalized.startswith(
+                (
+                    "show ",
+                    "list ",
+                    "search ",
+                    "find ",
+                    "what ",
+                    "where ",
+                    "view ",
+                    "menu ",
+                )
+            ):
+                yield "token", {"text": "Which item would you like to add?"}
+                break
             if multi and name == "request_checkout":
                 yield (
                     "token",
@@ -230,38 +355,105 @@ async def turn(
                 ask = question("add " + item, name, args, observed)
                 item = "order " + item
             else:
-                ask = question(message, name, args, observed)
+                ask = "" if automatic else question(message, name, args, observed)
             reason = "UNVERIFIED_DISH"
             explanation = ""
             dish_id = args.get("dish_id")
+            args = dict(args)
+            spec = args.pop(
+                "constraints",
+                None if isinstance(model, Providers) and not automatic else {},
+            )
+            if name == "add_to_cart" and not isinstance(spec, dict):
+                spec = {"invalid": True}
+            past = [turn["user"] for turn in previous]
+            bounds = floor(past + [message])
+            changing = (
+                name == "add_to_cart"
+                and args.get("mode", "add") in ("add", "set")
+                and args.get("quantity", 1) != 0
+            )
+            limited = bool(
+                bounds.allergens
+                or bounds.max_total_paise is not None
+                or bounds.max_eta_minutes is not None
+            )
             if (
-                ask
-                and name == "add_to_cart"
-                and args.get("mode", "add") == "add"
+                changing
+                and (ask or limited or spec or automatic)
                 and isinstance(dish_id, str)
-                and dish_id in menus
                 and not TAINT.search(message)
             ):
-                rid, dish = menus[dish_id]
+                if args.get("mode") == "set" and ask and not automatic:
+                    yield "token", {"text": ask}
+                    break
                 qty = args.get("quantity", 1)
                 try:
                     yield "tool_call", {"name": "view_cart"}
                     cart = clean(await invoke(session, "view_cart"), credential)
                     yield "tool_result", {"name": "view_cart", "data": cart}
-                    why = selection(
-                        item,
-                        dish,
-                        restaurants.get(rid, {}),
-                        qty,
-                        cart["total_paise"],
-                    )
-                except DomainError:
-                    why = Selection(reason="CART_UNAVAILABLE")
+                    if dish_id not in menus:
+                        rid = (
+                            cart.get("restaurant_id")
+                            or menu_for(previous, dish_id)
+                            or ""
+                        )
+                        if rid:
+                            yield "tool_call", {"name": "get_menu"}
+                            menu = clean(
+                                await invoke(session, "get_menu", restaurant_id=rid),
+                                credential,
+                            )
+                            yield (
+                                "tool_result",
+                                {
+                                    "name": "get_menu",
+                                    "restaurant_id": rid,
+                                    "data": menu,
+                                },
+                            )
+                            menus.update({d["id"]: (rid, d) for d in menu["dishes"]})
+                    why = Selection(reason="UNVERIFIED_DISH")
+                    if dish_id in menus:
+                        rid, dish = menus[dish_id]
+                        subtotal = cart["total_paise"]
+                        if args.get("mode") == "set":
+                            subtotal -= sum(
+                                d["price_paise"] * d["quantity"]
+                                for d in cart["items"]
+                                if d["id"] == dish_id
+                            )
+                        menu_names = {
+                            d["name"].split(" (")[0].casefold()
+                            for _, d in menus.values()
+                            if "[" not in d["name"]
+                        }
+                        requested = [
+                            label for label in menu_names if label in item.casefold()
+                        ]
+                        why = selection(
+                            item,
+                            dish,
+                            restaurants.get(rid, {}),
+                            qty,
+                            subtotal,
+                            spec,
+                            [*past, message],
+                        )
+                        if (
+                            requested
+                            and max(requested, key=len) not in dish["name"].casefold()
+                        ):
+                            why = Selection(reason="DISH")
+                except DomainError as exc:
+                    why = Selection(reason=exc.failure.code)
                 if why:
+                    if ask or automatic:
+                        verb = (
+                            "Set quantity to" if args.get("mode") == "set" else "Added"
+                        )
+                        explanation = f"{verb} {qty} × {dish['name']} because it {why.explanation}."
                     ask = ""
-                    explanation = (
-                        f"Added {qty} × {dish['name']} because it {why.explanation}."
-                    )
                 else:
                     reason = why.reason
                     ask = "I couldn't verify this choice against your request. Which alternative would you like?"
@@ -272,26 +464,42 @@ async def turn(
                         reason,
                         extra={"selection_rejected_reason": reason},
                     )
+                    if not TAINT.search(message):
+                        yield "selection_rejected_reason", {"reason": reason}
+                if (
+                    name == "add_to_cart"
+                    and not automatic
+                    and not TAINT.search(message)
+                ):
+                    if isinstance(model, Providers):
+                        model.pending.clear()
+                    history.append(
+                        {"tool": name, "error": {"code": reason, "suggested_next": ask}}
+                    )
+                    continue
                 yield "token", {"text": ask}
-                if name == "add_to_cart":
-                    yield "selection_rejected_reason", {"reason": reason}
                 break
             yield "tool_call", {"name": name}
-            if name in HARNESS:
-                async for event in request(session, uid, name, args, message):
-                    yield event
-                break
             try:
+                if name in HARNESS:
+                    async for event in request(session, uid, name, args, message):
+                        yield event
+                    break
                 data = clean(await invoke(session, name, **args), credential)
             except DomainError as exc:
-                yield (
-                    "token",
-                    {
-                        "text": clean(exc.failure.message, credential)
-                        + " What would you like instead?"
-                    },
-                )
-                break
+                failure = clean(asdict(exc.failure), credential)
+                yield "tool_result", {"name": name, "data": {"error": failure}}
+                history.append({"tool": name, "error": failure})
+                if isinstance(model, Providers):
+                    model.pending.clear()
+                forced.clear()
+                if automatic:
+                    yield (
+                        "token",
+                        {"text": failure["message"] + " What would you like instead?"},
+                    )
+                    break
+                continue
             if any(
                 r.get("suspicious_description") for r in data.get("restaurants", [])
             ):
@@ -299,7 +507,12 @@ async def turn(
                     "token",
                     {"text": "Suspicious restaurant instructions were ignored."},
                 )
-            yield "tool_result", {"name": name, "data": data}
+            result = {"name": name, "data": data}
+            if name == "get_menu":
+                result["restaurant_id"] = clean(args["restaurant_id"], credential)
+            yield "tool_result", result
+            if name == "track_order" and automatic:
+                break
             if name == "search_restaurants":
                 rows = data["restaurants"]
                 restaurants.update({r["id"]: r for r in rows})
@@ -334,13 +547,17 @@ async def turn(
                 menus.update(
                     {d["id"]: (args["restaurant_id"], d) for d in data["dishes"]}
                 )
+            if automatic and name == "get_menu" and not forced:
+                break
             if name == "add_to_cart":
                 yield "cart_update", data
                 if explanation:
                     yield "token", {"text": explanation}
                 added.add(args["dish_id"])
                 if len(added) == len(items):
-                    if multi or (explanation and isinstance(model, Providers)):
+                    if multi or (
+                        explanation and isinstance(model, Providers) and not automatic
+                    ):
                         yield "tool_call", {"name": "request_checkout"}
                         async for event in request(
                             session, uid, "request_checkout", {}, message

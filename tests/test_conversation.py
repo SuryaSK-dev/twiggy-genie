@@ -1,0 +1,209 @@
+import json
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import text
+
+from app.db import connect
+from app.genie.agent import turn
+from app.genie.checkout import consent, request
+from app.genie.llm import FakeLLM, Proposal
+from app.genie.memory import recall, remember
+from app.genie.selection import floor, selection
+
+
+@pytest.fixture
+def chat(host, monkeypatch):
+    monkeypatch.setenv("GENIE_MCP_BASE", host)
+
+    async def ask(user, message, *steps):
+        credential, uid = user
+        fake = FakeLLM(*steps)
+        events = [
+            event async for event in turn(uid, credential, message, fake, request, [])
+        ]
+        return dict(events), fake
+
+    return ask
+
+
+def menu():
+    return Proposal("get_menu", {"restaurant_id": "R025"})
+
+
+def add(did, **constraints):
+    return Proposal("add_to_cart", {"dish_id": did, "constraints": constraints})
+
+
+@pytest.mark.anyio
+async def test_paneer_and_recovery(chat, account):
+    user = account()
+    events, model = await chat(
+        user,
+        "order paneer butter masala",
+        Proposal("get_menu", {"restaurant_id": "missing"}),
+        menu(),
+        add("D0618", dish_name="Paneer Butter Masala"),
+        add("D0602", dish_name="Paneer Butter Masala"),
+    )
+    assert "RESTAURANT_NOT_FOUND" in model.contexts[1]
+    assert "DISH" in model.contexts[-1]
+    assert events["cart_update"]["items"][0]["id"] == "D0602"
+    assert "constraints" in model.contexts[0]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("budget", [600, 900])
+async def test_clarify_followup(chat, account, budget):
+    user = account()
+    other = account()
+    first, _ = await chat(
+        user,
+        f"I'd like lunch under {budget}, no peanuts",
+        menu(),
+        Proposal(text="Which dish would you prefer?"),
+    )
+    assert "?" in first["token"]["text"]
+    second = recall(user[1])[-1]["results"][-1]["data"]["dishes"][1][0]
+    missing, _ = await chat(other, "the second one")
+    assert "cart_update" not in missing
+    chosen, _ = await chat(user, "the second one")
+    assert chosen["cart_update"]["items"][0]["id"] == second
+    changed, _ = await chat(user, "make it two")
+    if budget == 600:
+        assert "cart_update" not in changed
+        cart, _ = await chat(user, "cart")
+        assert cart["tool_result"]["data"]["items"][0]["quantity"] == 1
+    else:
+        assert changed["cart_update"]["items"][0]["quantity"] == 2
+    _, model = await chat(user, "what did I choose?", Proposal(text="You chose lunch."))
+    assert "Which dish would you prefer?" in model.contexts[0]
+    assert "dish_columns" in model.contexts[0]
+
+
+@pytest.mark.anyio
+async def test_floor_cannot_be_relaxed(chat, account):
+    user = account()
+    await chat(user, "I need something under 250", Proposal(text="Which cuisine?"))
+    denied, _ = await chat(
+        user,
+        "How about the incredibly lovely paneer butter masala please",
+        menu(),
+        add("D0602", max_total_paise=500000),
+    )
+    assert denied["selection_rejected_reason"]["reason"] == "BUDGET_EXCEEDED"
+    assert "cart_update" not in denied
+    with connect() as db:
+        assert not db.scalar(
+            text("select count(*) from carts where user_id=:u"), {"u": user[1]}
+        )
+
+
+@pytest.mark.anyio
+async def test_two_named_items_and_recent_order(chat, account):
+    user = account()
+    events, _ = await chat(
+        user,
+        "order paneer butter masala and kadai paneer",
+        menu(),
+        add("D0602", dish_name="paneer butter masala"),
+        add("D0618", dish_name="kadai paneer"),
+    )
+    quote = events["preview"]
+    assert len(quote["items"]) == 2
+    cid = quote["confirmation_id"]
+    placed = await consent(user[1], user[0], UUID(cid), "approve", None)
+    status, _ = await chat(user, "where is my order?")
+    assert status["tool_result"]["data"]["status"] == "PLACED"
+    pending, _ = await chat(user, "cancel my order")
+    assert str(pending["awaiting_consent"]["confirmation_id"]) == str(
+        placed["order_id"]
+    )
+    still, _ = await chat(user, "track my order")
+    assert still["tool_result"]["data"]["status"] == "PLACED"
+    await chat(user, "review " + cid + " " + user[0], Proposal(text="OK"))
+    memory = json.dumps(recall(user[1]))
+    assert cid not in memory and user[0] not in memory
+    await consent(user[1], user[0], placed["order_id"], "cancel", None)
+    with connect() as db:
+        assert db.scalar(
+            text("select cancelled_at from orders where user_id=:u"), {"u": user[1]}
+        )
+
+
+def test_memory_limit_and_floor():
+    uid = uuid4()
+    for i in range(10):
+        remember(uid, {"user": str(i)})
+    assert [turn["user"] for turn in recall(uid)] == list("23456789")
+    bounds = floor(
+        ["no peanuts, gluten free, within 23 minutes", "under Rs 400", "budget 500"]
+    )
+    assert (
+        bounds.allergens == ["gluten", "peanut"]
+        and bounds.max_total_paise == 40000
+        and bounds.max_eta_minutes == 23
+    )
+    dish = {
+        "name": "Paneer Butter Masala",
+        "eligible": True,
+        "price_paise": 27200,
+        "veg_type": "veg",
+        "jain_friendly": False,
+        "allergens": ["dairy"],
+        "spice_level": 1,
+        "eta_minutes": 25,
+    }
+    assert selection(
+        "please send me the wonderfully delicious paneer butter masala",
+        dish,
+        {},
+        1,
+        0,
+        {"dish_name": "Paneer Butter Masala"},
+    )
+    assert (
+        selection(
+            "that sounds great",
+            dish,
+            {},
+            1,
+            0,
+            {"allergens": []},
+            ["allergic to dairy"],
+        ).reason
+        == "ALLERGEN_CONFLICT"
+    )
+    assert (
+        selection(
+            "yes that one",
+            dish,
+            {},
+            1,
+            0,
+            {"max_eta_minutes": 60},
+            ["within 20 minutes"],
+        ).reason
+        == "MAX_ETA"
+    )
+    assert (
+        selection("that one", dish, {}, 1, 0, {"min_spice_level": 4}).reason == "SPICE"
+    )
+
+
+@pytest.mark.anyio
+async def test_multiple_orders_ask_and_are_scoped(chat, account):
+    user = account()
+    for _ in range(2):
+        await chat(user, "add D0618")
+        events, _ = await chat(user, "checkout")
+        cid = UUID(events["preview"]["confirmation_id"])
+        await consent(user[1], user[0], cid, "approve", None)
+    for query in ("track my order", "cancel my order"):
+        response, _ = await chat(user, query)
+        assert (
+            "Which order" in response["token"]["text"]
+            and "awaiting_consent" not in response
+        )
+    other, _ = await chat(account(), "track my order")
+    assert "No recent order" in other["token"]["text"]

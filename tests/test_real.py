@@ -52,6 +52,10 @@ def mock_provider(monkeypatch, responses):
 
 
 def tool(name, **args):
+    if name == "add_to_cart":
+        args.setdefault(
+            "constraints", {"min_spice_level": 4, "servings": args.get("quantity", 1)}
+        )
     return {"tool_calls": [{"function": {"name": name, "arguments": json.dumps(args)}}]}
 
 
