@@ -121,6 +121,7 @@ def catalogue_for(
                     "spice_level",
                     "veg_type",
                     "jain_friendly",
+                    "is_open",
                     "allergens",
                     "rating",
                 )
@@ -144,11 +145,15 @@ def catalogue_for(
                     "rating": d["restaurant_rating"],
                     "suspicious_description": d["suspicious_description"],
                     "min_eta_minutes": minutes,
+                    "is_open": d["is_open"],
+                    "matching_dishes_total": 0,
                     "matching_dishes": [],
                     "eligible": not issue,
                     "reason": issue.code if issue else None,
                 },
             )
+            if dish_match:
+                r["matching_dishes_total"] += 1
             if dish_match and len(r["matching_dishes"]) < 3:
                 r["matching_dishes"].append(
                     {
@@ -156,6 +161,9 @@ def catalogue_for(
                         "name": d["name"],
                         "price_paise": d["price_paise"],
                         "veg_type": d["veg_type"],
+                        "jain_friendly": d["jain_friendly"],
+                        "rating": d["rating"],
+                        "is_open": d["is_open"],
                         "spice_level": d["spice_level"],
                         "allergens": d["allergens"],
                         "eta_minutes": minutes,

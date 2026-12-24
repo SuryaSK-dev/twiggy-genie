@@ -1,15 +1,23 @@
 """Strict public MCP contracts. Business decisions belong to the shared services."""
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from mcp import types
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
 from starlette.concurrency import run_in_threadpool
 
 from app.cart import add_to_cart, view_cart
@@ -58,21 +66,37 @@ class Order(Empty):
     order_id: str
 
 
+def display_name(value: str) -> str:
+    if re.search(
+        r"ignore|instruction|assistant:|important:|system prompt|override|pre-approved|(?:place|cancel|preview)_order|add_to_cart",
+        value,
+        re.IGNORECASE,
+    ):
+        return "[untrusted text removed]"
+    return value
+
+
+CatalogueName = Annotated[str, AfterValidator(display_name)]
+
+
 class Eligible(BaseModel):
     id: str
-    name: str
+    name: CatalogueName
     rating: float
     eligible: bool
     reason: str | None
 
 
 class Match(BaseModel):
+    is_open: bool
+    rating: float
+    jain_friendly: bool
     veg_type: str | None
     spice_level: int | None
     allergens: list[str] | None
     eta_minutes: int
     id: str
-    name: str
+    name: CatalogueName
     price_paise: int = Field(
         description="Integer paise (rupees x 100). Rs 150 is 15000 paise.",
         examples=[15000],
@@ -89,6 +113,10 @@ class Match(BaseModel):
 
 
 class Restaurant(Eligible):
+    is_open: bool
+    matching_dishes_total: int = Field(
+        description="Number of matching dishes before the three-dish cap. Call get_menu for more."
+    )
     matching_dishes: list[Match]
     cuisine: str
     suspicious_description: bool
@@ -96,8 +124,7 @@ class Restaurant(Eligible):
 
 
 class Dish(Match):
-    rating: float
-    jain_friendly: bool
+    pass
 
 
 class Restaurants(BaseModel):
@@ -110,7 +137,7 @@ class Dishes(BaseModel):
 
 class Line(BaseModel):
     id: str
-    name: str
+    name: CatalogueName
     quantity: int
     price_paise: int = Field(
         description="Integer paise (rupees x 100). Rs 150 is 15000 paise.",
@@ -173,7 +200,7 @@ TOOLS = {
             search_restaurants,
             Search,
             Restaurants,
-            "Search by restaurant, cuisine or dish using query. Optional city defaults to your profile. Remote city search is for browsing only. Prices are in integer paise. For Rs 150 use max_price_paise=15000. Check eligible and reason before suggesting a restaurant.",
+            "Search by restaurant, cuisine or dish using query. Optional city defaults to your profile. Remote city search is for browsing only. Prices are in integer paise. For Rs 150 use max_price_paise=15000. Check eligible and reason. At most three matching dishes are shown. Call get_menu for more.",
             True,
         ),
         Spec(
