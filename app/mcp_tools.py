@@ -34,7 +34,9 @@ class Menu(Empty):
 
 class Add(Empty):
     dish_id: str = Field(min_length=1, max_length=100)
-    mode: Literal["add", "set", "remove"] = "add"
+    mode: Literal["add", "set", "remove", "swap"] = "add"
+    replace_dish_id: str | None = None
+    expected_version: int | None = Field(None, ge=0)
     quantity: int = Field(default=1, ge=0, le=2147483647)
 
 
@@ -167,7 +169,7 @@ TOOLS = {
             add_to_cart,
             Add,
             Cart,
-            "Use mode add (default) to increment, set for absolute quantity (0 removes), or remove to delete a line. Only edit existing lines in the same restaurant. Do not repeat an uncertain addition.",
+            "Use mode add (default) to increment, set for absolute quantity (0 removes), or remove to delete a line. For swap supply replace_dish_id, expected_version from view_cart and unchanged quantity. Only edit existing lines in the same restaurant. Do not repeat an uncertain addition.",
         ),
         Spec(
             view_cart,

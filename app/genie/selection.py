@@ -80,6 +80,7 @@ class Constraints(BaseModel):
     max_total_paise: int | None = Field(default=None, ge=0)
     max_eta_minutes: int | None = Field(default=None, ge=0)
     min_spice_level: int = Field(default=0, ge=0, le=5)
+    max_spice_level: int | None = Field(default=None, ge=0, le=5)
     servings: int | None = Field(default=None, ge=1)
     light: bool = False
 
@@ -88,7 +89,21 @@ def floor(messages: list[str]) -> Constraints:
     caps: list[int] = []
     times: list[int] = []
     avoid: set[str] = set()
+    low, high = 0, None
     for original in messages:
+        for match in re.finditer(
+            r"\b(not spicy|non[- ]spicy|no spice|less spicy|milder|mild|more spicy|spicier|spicy|spice(?: level)? [0-5])\b",
+            original.casefold(),
+        ):
+            word = match[0]
+            if word[-1].isdigit():
+                low = high = int(word[-1])
+            elif word in ("less spicy", "milder", "mild"):
+                low, high = 0, 2
+            elif word in ("spicy", "spicier", "more spicy"):
+                low, high = SPICY_MIN, None
+            else:
+                low, high = 0, 0
         text = (
             original.casefold()
             .replace("tree nuts", "tree_nut")
@@ -124,8 +139,10 @@ def floor(messages: list[str]) -> Constraints:
             if any(w in text for w in ("no ", "without", "avoid", "allerg")):
                 avoid.add(allergen(term))
     return Constraints(
-        max_total_paise=min(caps, default=None),
-        max_eta_minutes=min(times, default=None),
+        max_total_paise=caps[-1] if caps else None,
+        min_spice_level=low,
+        max_spice_level=high,
+        max_eta_minutes=times[-1] if times else None,
         allergens=sorted(avoid),
     )
 
@@ -138,6 +155,7 @@ def selection(
     subtotal: int,
     proposed: dict | None = None,
     prior: list[str] | None = None,
+    relative_to: int | None = None,
 ) -> Selection:
     try:
         spec = Constraints.model_validate({} if proposed is None else proposed)
@@ -196,8 +214,16 @@ def selection(
         issue = check(diet(restriction), avoid, dish, True, subtotal + total, cap)
         if issue:
             return Selection(reason=issue.code)
-    spicy = max(spec.min_spice_level, SPICY_MIN if "spicy" in text else 0)
-    if dish["spice_level"] < spicy:
+    low, high = bounds.min_spice_level, bounds.max_spice_level
+    if relative_to is not None:
+        if "less spicy" in text or "milder" in text:
+            high = relative_to - 1
+        elif "more spicy" in text or "spicier" in text:
+            low = relative_to + 1
+    spicy = max(spec.min_spice_level, low)
+    if dish["spice_level"] < spicy or any(
+        v is not None and dish["spice_level"] > v for v in (high, spec.max_spice_level)
+    ):
         return Selection(reason="SPICE")
     if any(
         t is not None and dish["eta_minutes"] > t
@@ -217,7 +243,7 @@ def selection(
         reasons.append(restaurant["cuisine"])
     if avoid:
         reasons.append("no listed " + " or ".join(avoid))
-    if spicy:
+    if spicy or high is not None:
         reasons.append(f"spice {dish['spice_level']}/5")
     if light:
         reasons.append(

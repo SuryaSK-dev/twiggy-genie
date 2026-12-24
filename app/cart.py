@@ -91,9 +91,29 @@ def view_cart(uid: UUID) -> dict:
         return read_cart(c, p, active(c, uid), False)
 
 
-def mutate(uid: UUID, op: str, dish: str = "", qty: int = 1) -> dict:
+def invalidate_preview(uid: UUID) -> None:
+    """A requested swap withdraws consent even if it later needs clarification."""
+    with connect() as c, c.begin():
+        lock_profile(c, uid)
+        c.execute(
+            text("""UPDATE carts a SET version=version+1 WHERE user_id=:u
+        AND status='ACTIVE' AND EXISTS(SELECT 1 FROM order_confirmations q
+        WHERE q.user_id=:u AND q.cart_id=a.id AND q.cart_version=a.version AND q.consumed_at IS NULL)"""),
+            {"u": uid},
+        )
+
+
+def mutate(
+    uid: UUID,
+    op: str,
+    dish: str = "",
+    qty: int = 1,
+    *,
+    replace_dish_id: str | None = None,
+    expected_version: int | None = None,
+) -> dict:
     if (
-        op not in {"add", "set", "remove", "clear"}
+        op not in {"add", "set", "remove", "clear", "swap"}
         or type(qty) is not int
         or not 1 <= qty <= 2147483647
     ):
@@ -101,7 +121,7 @@ def mutate(uid: UUID, op: str, dish: str = "", qty: int = 1) -> dict:
     with connect() as c, c.begin():
         p = lock_profile(c, uid)
         cart = active(c, uid)
-        if op in {"add", "set", "remove"}:
+        if op in {"add", "set", "remove", "swap"}:
             rid = c.scalar(
                 text("SELECT restaurant_id FROM dishes WHERE id=:d FOR SHARE"),
                 {"d": dish},
@@ -127,7 +147,29 @@ def mutate(uid: UUID, op: str, dish: str = "", qty: int = 1) -> dict:
                 return read_cart(c, p, cart)
             raise DomainError("EMPTY_CART", "Cart is empty.")
         args = {"u": uid, "id": cart["id"], "d": dish, "q": qty}
-        if op == "add":
+        if op == "swap":
+            if (
+                not replace_dish_id
+                or replace_dish_id == dish
+                or cart["version"] != expected_version
+            ):
+                raise DomainError(
+                    "CART_CHANGED", "Check the original item and cart version."
+                )
+            args["old"] = replace_dish_id
+            changed = c.execute(
+                text("""UPDATE cart_items i SET dish_id=:d
+                FROM carts a WHERE a.id=i.cart_id AND a.id=:id AND a.user_id=:u
+                AND i.dish_id=:old AND i.quantity=:q AND NOT EXISTS
+                (SELECT 1 FROM cart_items other WHERE other.cart_id=a.id AND other.dish_id=:d)"""),
+                args,
+            )
+            if changed.rowcount != 1:
+                raise DomainError(
+                    "CART_CHANGED",
+                    "Original line changed or replacement already present.",
+                )
+        elif op == "add":
             added = c.scalar(
                 text("""INSERT INTO cart_items(cart_id,restaurant_id,dish_id,quantity)
             SELECT id,restaurant_id,:d,:q FROM carts WHERE id=:id AND user_id=:u
@@ -156,10 +198,26 @@ def mutate(uid: UUID, op: str, dish: str = "", qty: int = 1) -> dict:
         WHERE id=:id AND user_id=:u"""),
             args,
         )
-        return read_cart(c, p, active(c, uid), op in {"add", "set"})
+        return read_cart(c, p, active(c, uid), op in {"add", "set", "swap"})
 
 
-def add_to_cart(uid: UUID, dish_id: str, quantity: int = 1, mode: str = "add") -> dict:
+def add_to_cart(
+    uid: UUID,
+    dish_id: str,
+    quantity: int = 1,
+    mode: str = "add",
+    replace_dish_id: str | None = None,
+    expected_version: int | None = None,
+) -> dict:
+    if mode == "swap":
+        return mutate(
+            uid,
+            mode,
+            dish_id,
+            quantity,
+            replace_dish_id=replace_dish_id,
+            expected_version=expected_version,
+        )
     if mode not in ("add", "set", "remove") or type(quantity) is not int:
         raise DomainError("INVALID_INPUT", "Invalid mode or quantity.")
     if mode == "set" and quantity == 0:

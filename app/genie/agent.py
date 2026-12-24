@@ -12,10 +12,18 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from starlette.concurrency import run_in_threadpool
 
+from app.cart import invalidate_preview
 from app.domain import DomainError
 from app.genie.context import compact
 from app.genie.llm import Model, Proposal, Providers
-from app.genie.memory import menu_for, ordinal, recall, recent_orders, remember
+from app.genie.memory import (
+    menu_for,
+    order_epoch,
+    ordinal,
+    recall,
+    recent_orders,
+    remember,
+)
 from app.genie.selection import (
     Constraints,
     Selection,
@@ -129,8 +137,40 @@ async def turn(
     request,
     preferences: list[str],
 ):
-    previous = recall(uid)
-    entry: dict = {"user": clean(message, credential), "assistant": "", "results": []}
+    epoch = await run_in_threadpool(order_epoch, uid)
+    recent = recall(uid)
+    previous = [t for t in recent if t.get("epoch") == epoch]
+    allergies = sorted(
+        set(
+            floor([message]).allergens + (recent[-1].get("avoid", []) if recent else [])
+        )
+    )
+    # Carry limits even after the original turn leaves the eight-turn window.
+    retained = previous[-1].get("limits", "") if previous else ""
+    bounds = floor([retained, message])
+    limits = ["allergic to " + a for a in allergies]
+    if bounds.max_total_paise is not None:
+        limits.append(f"budget {bounds.max_total_paise // 100}")
+    if bounds.max_eta_minutes is not None:
+        limits.append(f"{bounds.max_eta_minutes} minutes")
+    if bounds.max_spice_level is not None:
+        limits.append(
+            "mild"
+            if bounds.max_spice_level == 2 and not bounds.min_spice_level
+            else f"spice level {bounds.max_spice_level}"
+        )
+    elif bounds.min_spice_level:
+        limits.append("spicy")
+    if limits:
+        previous = [*previous, {"user": ", ".join(limits), "results": []}]
+    entry: dict = {
+        "epoch": epoch,
+        "limits": ", ".join(limits),
+        "avoid": allergies,
+        "user": clean(message, credential),
+        "assistant": "",
+        "results": [],
+    }
     async for kind, data in _turn(
         uid, credential, message, model, request, preferences, previous
     ):
@@ -145,6 +185,100 @@ async def turn(
 
 def follow_up(text: str) -> str:
     return text.strip().casefold().rstrip(" .?!")
+
+
+async def swap(session, uid, credential, message, previous, request):
+    """Resolve the source locally. No remove-then-add intermediate state."""
+    await run_in_threadpool(invalidate_preview, uid)
+    yield "tool_call", {"name": "view_cart"}
+    cart = clean(await invoke(session, "view_cart"), credential)
+    yield "tool_result", {"name": "view_cart", "data": cart}
+    match = re.fullmatch(
+        r"(?:swap|replace) (?:the )?(.+?) (?:for|with|to) (.+)", message
+    )
+    source, target = (
+        match.groups() if match else ("it", message.removeprefix("make it "))
+    )
+    lines = [
+        d
+        for d in cart["items"]
+        if source in ("it", "this", "that")
+        or source == d["id"].lower()
+        or source in d["name"].casefold()
+    ]
+    if len(lines) != 1 or (not match and message.startswith(("swap", "replace"))):
+        yield "token", {"text": "Which cart item and replacement do you mean?"}
+        return
+    old = lines[0]
+    rid = cart["restaurant_id"]
+    yield "tool_call", {"name": "get_menu"}
+    menu = clean(await invoke(session, "get_menu", restaurant_id=rid), credential)
+    yield "tool_result", {"name": "get_menu", "restaurant_id": rid, "data": menu}
+    dishes = menu["dishes"]
+    level = next((d["spice_level"] for d in dishes if d["id"] == old["id"]), None)
+    if level is None:
+        yield (
+            "token",
+            {
+                "text": "I can't verify the original spice level. Which other item should I check?"
+            },
+        )
+        return
+    relative = re.fullmatch(
+        r"(?:something |a |a little )?(?:less spicy|milder|not spicy|more spicy|spicier)(?: one)?",
+        target,
+    )
+    named = [d for d in dishes if target in (d["name"].casefold(), d["id"].lower())]
+    if not relative and len(named) != 1:
+        yield "token", {"text": "Which exact replacement dish or menu ID do you want?"}
+        return
+    qty = old["quantity"]
+    subtotal = cart["total_paise"] - qty * old["price_paise"]
+    in_cart = {line["id"] for line in cart["items"]}
+    for dish in dishes if relative else named:
+        if dish["id"] in in_cart:
+            continue
+        valid = selection(
+            f"order {qty} {target}",
+            dish,
+            {},
+            qty,
+            subtotal,
+            prior=[t["user"] for t in previous],
+            relative_to=level,
+        )
+        if not valid:
+            continue
+        yield "tool_call", {"name": "add_to_cart"}
+        updated = clean(
+            await invoke(
+                session,
+                "add_to_cart",
+                mode="swap",
+                dish_id=dish["id"],
+                replace_dish_id=old["id"],
+                expected_version=cart["version"],
+                quantity=qty,
+            ),
+            credential,
+        )
+        yield "tool_result", {"name": "add_to_cart", "data": updated}
+        yield "cart_update", updated
+        yield (
+            "token",
+            {
+                "text": f"Replaced {old['name']} with {qty} × {dish['name']} because it {valid.explanation}."
+            },
+        )
+        async for event in request(session, uid, "request_checkout", {}, message):
+            yield event
+        return
+    yield (
+        "token",
+        {
+            "text": "No eligible replacement fits your limits. I kept the original. Which other dish should I check?"
+        },
+    )
 
 
 async def _turn(
@@ -200,9 +334,23 @@ async def _turn(
             fn = tool["function"]
             if fn["name"] == "add_to_cart":
                 schema = fn["parameters"]
+                # Only the harness can construct a replacement against a fresh cart.
+                for key in ("replace_dish_id", "expected_version"):
+                    schema["properties"].pop(key, None)
+                schema["properties"]["mode"]["enum"] = ["add", "set", "remove"]
                 schema["properties"]["constraints"] = Constraints.model_json_schema()
                 schema.setdefault("required", []).append("constraints")
         normalized = follow_up(message)
+        if not TAINT.search(message) and re.match(
+            r"^(?:swap|replace)\b|^(?:make it )?(?:less spicy|milder|more spicy|spicier|not spicy)$",
+            normalized,
+        ):
+            async for event in swap(
+                session, uid, credential, normalized, previous, request
+            ):
+                yield event
+            yield "usage", {"tokens": 0}
+            return
         forced: deque[Proposal] = deque()
         order_action = {
             "track my order": "track_order",
@@ -278,6 +426,7 @@ async def _turn(
             if (
                 name not in ALLOW | HARNESS
                 or not isinstance(args, dict)
+                or args.get("mode") == "swap"
                 or set(args)
                 & {
                     "uid",
@@ -375,7 +524,9 @@ async def _turn(
                 and args.get("quantity", 1) != 0
             )
             limited = bool(
-                bounds.allergens
+                bounds.min_spice_level
+                or bounds.max_spice_level is not None
+                or bounds.allergens
                 or bounds.max_total_paise is not None
                 or bounds.max_eta_minutes is not None
             )

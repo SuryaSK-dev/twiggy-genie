@@ -21,6 +21,20 @@ def remember(uid: UUID, entry: dict) -> None:
         _cache.popitem(last=False)
 
 
+def order_epoch(uid: UUID) -> int:
+    # A placement or last-line deletion closes a cart, even over direct REST/MCP.
+    with connect() as db:
+        return int(
+            db.scalar(
+                text(
+                    "SELECT count(*) FROM carts WHERE user_id=:u AND status!='ACTIVE'"
+                ),
+                {"u": uid},
+            )
+            or 0
+        )
+
+
 def recent_orders(uid: UUID) -> list[str]:
     with connect() as db:
         return [

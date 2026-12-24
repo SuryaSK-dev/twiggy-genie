@@ -141,7 +141,7 @@ def test_memory_limit_and_floor():
     )
     assert (
         bounds.allergens == ["gluten", "peanut"]
-        and bounds.max_total_paise == 40000
+        and bounds.max_total_paise == 50000
         and bounds.max_eta_minutes == 23
     )
     dish = {
@@ -229,9 +229,13 @@ async def test_retry_jain(host, monkeypatch, account, city, avoid, rid, did, mes
     events = [e async for e in turn(uid, credential, message, fake, request, [])]
     first, last = [data for kind, data in events if kind == "search_trace"]
     assert first["count"] == 0 and last["eligible"] > 0
-    assert last["arguments"] == dict(
-        city=city, max_price_paise=50000, veg=True, limit=100, offset=0
-    )
+    assert last["arguments"] == {
+        "city": city,
+        "max_price_paise": 50000,
+        "veg": True,
+        "limit": 100,
+        "offset": 0,
+    }
     assert dict(events)["cart_update"]["items"][0]["id"] == did
 
 
@@ -247,3 +251,99 @@ async def test_retry_preserves_cuisine(chat, account):
     assert events["search_trace"]["retry"] and len(fake.contexts) == 1
     assert events["token"]["reason"] == "NO_ELIGIBLE_OPTION"
     assert "cart_update" not in events
+
+
+@pytest.mark.anyio
+async def test_safe_swap(chat, account):
+    from app.cart import add_to_cart, view_cart
+    from app.confirm import preview_order
+    from app.domain import DomainError
+    from app.orders import place_order
+
+    user = account()
+    uid = user[1]
+    add_to_cart(uid, "D0618", 2)
+    before = preview_order(uid)
+    events, _ = await chat(user, "swap the paneer for something less spicy")
+    new = events["cart_update"]["items"][0]
+    assert new["quantity"] == 2 and new["id"] != "D0618"
+    from app.catalogue import get_menu
+
+    levels = {d["id"]: d["spice_level"] for d in get_menu(uid, "R025")["dishes"]}
+    assert levels[new["id"]] < levels["D0618"]
+    with pytest.raises(DomainError):
+        place_order(uid, before["confirmation_id"])
+    assert events["preview"]["items"] == [new]
+    await chat(user, "replace it with D0606")
+    original = view_cart(uid)
+    assert original["items"][0]["id"] == "D0606"
+    pending = preview_order(uid)
+    rejected, _ = await chat(user, "make it less spicy")
+    assert (
+        "cart_update" not in rejected and view_cart(uid)["items"] == original["items"]
+    )
+    with pytest.raises(DomainError):
+        place_order(uid, pending["confirmation_id"])
+    add_to_cart(uid, "D0618")
+    ambiguous, _ = await chat(user, "make it not spicy")
+    assert "cart_update" not in ambiguous and "Which" in ambiguous["token"]["text"]
+
+
+@pytest.mark.anyio
+async def test_scope_reset(chat, account):
+    from app.cart import add_to_cart, clear_cart
+    from app.confirm import preview_order
+    from app.orders import place_order
+
+    user = account()
+    uid = user[1]
+    for action in ["clear", "place"]:
+        add_to_cart(uid, "D0606")
+        await chat(
+            user,
+            "not spicy under 100 within 2 minutes, no dairy",
+            Proposal(text="Okay"),
+        )
+        if action == "clear":
+            clear_cart(uid)
+        else:
+            place_order(uid, preview_order(uid)["confirmation_id"])
+        blocked, _ = await chat(user, "order paneer", menu(), add("D0602"))
+        assert blocked["selection_rejected_reason"]["reason"] == "ALLERGEN_CONFLICT"
+        allowed, _ = await chat(user, "order chole", menu(), add("D0617"))
+        assert allowed["cart_update"]["items"]
+        clear_cart(uid)
+
+
+def test_order_limits():
+    bounds = floor(
+        [
+            "under 150 within 20 minutes spicy no soy",
+            "under 500 within 40 minutes not spicy",
+        ]
+    )
+    assert (
+        bounds.max_total_paise,
+        bounds.max_eta_minutes,
+        bounds.min_spice_level,
+        bounds.max_spice_level,
+        bounds.allergens,
+    ) == (50000, 40, 0, 0, ["soy"])
+
+
+def test_swap_rollback(account):
+    from app.cart import add_to_cart, view_cart
+    from app.domain import DomainError
+
+    _, uid = account(allergens=["dairy"])
+    cart = add_to_cart(uid, "D0606")
+    for version in (cart["version"], cart["version"] + 1):
+        with pytest.raises(DomainError):
+            add_to_cart(
+                uid,
+                "D0602",
+                mode="swap",
+                replace_dish_id="D0606",
+                expected_version=version,
+            )
+        assert view_cart(uid) == cart
