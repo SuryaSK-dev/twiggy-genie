@@ -13,8 +13,10 @@ from app.db import connect
 from app.domain import DomainError
 from app.genie.api import router as genie_router
 from app.spike import gated, lifespan
+from app.web_origins import configure_cors
 
 app = FastAPI(title="Twiggy Commerce", lifespan=lifespan)
+configure_cors(app)
 
 
 @app.get("/ping")

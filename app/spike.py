@@ -12,6 +12,7 @@ from starlette.types import Receive, Scope, Send
 
 from app.auth import authenticate
 from app.mcp_tools import install
+from app.web_origins import configured_origins
 
 hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
 origins = ["http://" + host for host in hosts]
@@ -23,7 +24,7 @@ server = FastMCP(
     transport_security=TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=hosts,
-        allowed_origins=origins,
+        allowed_origins=origins + configured_origins(),
     ),
     stateless_http=True,
     json_response=True,

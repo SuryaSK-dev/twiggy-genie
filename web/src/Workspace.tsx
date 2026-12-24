@@ -1,0 +1,604 @@
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import {
+  Sparkles,
+  MapPin,
+  LogOut,
+  SendHorizontal,
+  Plus,
+  ChevronRight,
+  ShoppingBag,
+  Heart,
+  Trash2,
+  X,
+  Utensils,
+  Truck,
+  Leaf,
+  Activity,
+  Check,
+} from "lucide-react";
+import {
+  api,
+  errorText,
+  fail,
+  money,
+  type Cart,
+  type Quote,
+  type Decision,
+  type Profile,
+  type Preference,
+  type Order,
+  type Option,
+  type Failure,
+  type Result,
+} from "./api";
+import { Brand, Genie } from "./Art";
+import { Approval, Basket, ProfileCard, Tracking } from "./Panels";
+
+type Post = {
+  kind: "me" | "bot" | "tool" | "error" | "options";
+  text: string;
+  options?: Option[];
+};
+const empty: Cart = { items: [], total_paise: 0 };
+function Options({
+  items,
+  send,
+  busy,
+}: {
+  items: Option[];
+  send: (message: string, label: string) => void;
+  busy: boolean;
+}) {
+  const [limit, more] = useState(4);
+  const sorted = [...items].sort(
+    (a, b) => Number(b.eligible) - Number(a.eligible),
+  );
+  return (
+    <div className="options">
+      {sorted.slice(0, limit).map((item) => {
+        const dish = item.price_paise !== undefined;
+        return (
+          <button
+            key={item.id}
+            disabled={!item.eligible || busy}
+            onClick={() =>
+              send(
+                (dish ? "add " : "menu ") + item.id,
+                (dish ? "Add " : "Show menu · ") + item.name,
+              )
+            }
+          >
+            <span>
+              <b>{item.name}</b>
+              <small>
+                {item.eligible
+                  ? [
+                      item.cuisine,
+                      (item.eta_minutes ?? item.min_eta_minutes) + " min",
+                      item.allergens?.length
+                        ? "Contains " + item.allergens.join(", ")
+                        : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                  : item.reason?.replaceAll("_", " ").toLowerCase() ||
+                    "Unavailable"}
+              </small>
+            </span>
+            {dish && <b>{money(item.price_paise!)}</b>}
+            {dish ? <Plus /> : <ChevronRight />}
+          </button>
+        );
+      })}
+      {limit < items.length && (
+        <button
+          className="text"
+          disabled={busy}
+          onClick={() => more(limit + 6)}
+        >
+          Show more ({items.length - limit})
+        </button>
+      )}
+    </div>
+  );
+}
+export default function Workspace({
+  token,
+  leave,
+}: {
+  token: string;
+  leave: () => void;
+}) {
+  const client = useMemo(() => api(token, leave), [token, leave]);
+  const [profile, setProfile] = useState<Profile>();
+  const [fake, setFake] = useState(false);
+  const [posts, update] = useState<Post[]>([]);
+  const [draft, type] = useState("");
+  const [busy, wait] = useState(false);
+  const [error, warn] = useState("");
+  const [pulse, beat] = useState(0);
+  const [cart, setCart] = useState<Cart>(empty);
+  const [quote, setQuote] = useState<Quote | null>(null);
+  const [pending, decide] = useState<Decision | null>(null);
+  const [prefs, save] = useState<Preference[]>([]);
+  const [order, setOrder] = useState<Order>();
+  const [orderId, select] = useState(
+    () => sessionStorage.getItem("twiggyOrder") || "",
+  );
+  const [pollError, report] = useState("");
+  const [tab, show] = useState<"chat" | "cart">("chat");
+  const dialog = useRef<HTMLDialogElement>(null);
+  const feed = useRef<HTMLDivElement>(null);
+  const side = useRef<HTMLElement>(null);
+  const locked = useRef(false);
+  const refreshPrefs = useCallback(
+    () => client.json<Preference[]>("/api/genie/preferences").then(save),
+    [client],
+  );
+  const refreshCart = useCallback(async () => {
+    const data = await client.read<Cart>("view_cart");
+    setCart(data);
+    return data;
+  }, [client]);
+  function reset() {
+    decide(null);
+    setQuote(null);
+  }
+  function post(kind: Post["kind"], text: string, options?: Option[]) {
+    update((old) =>
+      kind === "bot" && old.at(-1)?.kind === "bot"
+        ? [...old.slice(0, -1), { kind, text: old.at(-1)!.text + text }]
+        : [...old, { kind, text, options }],
+    );
+  }
+  function watch(id: string) {
+    if (!/^[a-f0-9-]{36}$/i.test(id)) return;
+    sessionStorage.setItem("twiggyOrder", id);
+    select(id);
+    setOrder(undefined);
+    show("cart");
+  }
+  useEffect(() => {
+    let stopped = false;
+    async function initialize() {
+      const [p, state, basket] = await Promise.all([
+        client.json<Profile>("/api/profile"),
+        client.json<Decision>("/api/genie/state"),
+        client.read<Cart>("view_cart"),
+      ]);
+      if (stopped) return;
+      setProfile(p);
+      setFake(Boolean(state.fake));
+      setCart(basket);
+      if (state.state === "CANCEL_PENDING") decide(state);
+      if (
+        state.confirmation_id &&
+        state.state !== "CANCEL_PENDING" &&
+        basket.items.length
+      )
+        warn(
+          "A previous review is pending. Review your cart again before confirming.",
+        );
+      await refreshPrefs();
+    }
+    initialize().catch((e) => {
+      if (!stopped) warn(errorText(e));
+    });
+    return () => {
+      stopped = true;
+    };
+  }, [client, refreshPrefs]);
+  useEffect(() => {
+    if (!orderId || busy) return;
+    let stopped = false,
+      timer: number;
+    async function poll() {
+      try {
+        const data = await client.read<Order>("track_order", {
+          order_id: orderId,
+        });
+        if (stopped) return;
+        report("");
+        setOrder(data);
+        if (["CANCELLED", "DELIVERED"].includes(data.status)) return;
+      } catch (e) {
+        if (!stopped) report(errorText(e));
+      }
+      if (!stopped) timer = window.setTimeout(poll, 10000);
+    }
+    void poll();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [orderId, client, busy]);
+  useEffect(() => {
+    if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
+  }, [posts, tab]);
+  useEffect(() => {
+    if (side.current) side.current.scrollTop = 0;
+  }, [pending, orderId, tab]);
+  async function run(work: () => Promise<void>) {
+    if (locked.current) return;
+    locked.current = true;
+    wait(true);
+    warn("");
+    beat(0);
+    try {
+      await work();
+    } catch (e) {
+      warn(errorText(e));
+    } finally {
+      locked.current = false;
+      wait(false);
+    }
+  }
+  function send(message: string, label = message) {
+    if (!message.trim() || locked.current) return;
+    void run(async () => {
+      type("");
+      post("me", label.replaceAll(token, "[redacted]"));
+      show("chat");
+      let preview: Quote | null = null;
+      await client.chat(message.trim(), (kind, data) => {
+        switch (kind) {
+          case "token":
+            post("bot", (data as { text: string }).text);
+            break;
+          case "heartbeat":
+            beat((n) => n + 1);
+            break;
+          case "tool_call":
+            post("tool", (data as Result).name);
+            break;
+          case "tool_result": {
+            const result = (data as Result).data;
+            if (result.error) post("error", fail(result.error));
+            const items = result.restaurants ?? result.dishes;
+            if (items?.length)
+              post("options", result.dishes ? "Menu" : "Restaurants", items);
+            if (result.items) setCart(result as Cart);
+            break;
+          }
+          case "cart_update": {
+            reset();
+            const next = data as Cart;
+            setCart(next);
+            post("bot", "Cart updated · " + money(next.total_paise));
+            break;
+          }
+          case "preview":
+            reset();
+            preview = data as Quote;
+            break;
+          case "awaiting_consent": {
+            const state = data as Decision;
+            if (state.state === "CANCEL_PENDING") {
+              setQuote(null);
+              decide(state);
+            } else if (
+              state.state === "AWAITING_CONSENT" &&
+              preview &&
+              preview.confirmation_id === state.confirmation_id &&
+              state.total_paise === preview.total_paise
+            ) {
+              setQuote(preview);
+              decide(state);
+            } else {
+              reset();
+              warn("Review changed. Please request a new preview.");
+              break;
+            }
+            show("cart");
+            break;
+          }
+          case "order_update": {
+            const status = data as Order;
+            post(
+              "bot",
+              "Order status · " +
+                status.status.replaceAll("_", " ").toLowerCase(),
+            );
+            if (status.order_id !== "[redacted]") watch(status.order_id);
+            break;
+          }
+          case "error":
+            post("error", fail(data as Failure));
+            break;
+        }
+      });
+      await refreshPrefs();
+    });
+  }
+
+  function edit(id: string, quantity: number) {
+    void run(async () => {
+      const path = "/api/cart/items/" + encodeURIComponent(id);
+      const next = await client.json<Cart>(
+        path,
+        quantity ? "PATCH" : "DELETE",
+        quantity ? { quantity } : undefined,
+      );
+      setCart(next);
+      if (quote) reset();
+    });
+  }
+  function act(choice: "approve" | "decline" | "cancel") {
+    if (!pending || Date.parse(pending.expires_at) <= Date.now()) return;
+    void run(async () => {
+      const high = pending.state === "HIGH_VALUE_AWAITING_AMOUNT";
+      const extra =
+        choice === "approve" && high && quote
+          ? { acknowledge_total_paise: quote.total_paise }
+          : {};
+      const state = await client.json<Decision>("/api/genie/consent", "POST", {
+        confirmation_id: pending.confirmation_id,
+        decision: choice,
+        ...extra,
+      });
+      if (state.state === "HIGH_VALUE_AWAITING_AMOUNT") {
+        if (
+          !quote ||
+          state.total_paise !== quote.total_paise ||
+          state.confirmation_id !== quote.confirmation_id
+        ) {
+          reset();
+          throw new Error("Total changed. Review again.");
+        }
+        decide(state);
+        return;
+      }
+      reset();
+      if (state.state === "PLACED" && state.order_id) {
+        post("bot", "Order placed! Follow its progress in Order tracking.");
+        setCart(empty);
+        watch(state.order_id);
+        await refreshCart();
+      } else if (state.status === "CANCELLED") {
+        post("bot", "Order cancelled.");
+        setOrder((current) =>
+          current
+            ? { ...current, status: "CANCELLED", can_cancel: false }
+            : undefined,
+        );
+      } else if (choice === "decline")
+        post(
+          "bot",
+          pending.state === "CANCEL_PENDING"
+            ? "Your order is still active."
+            : "Review declined. Your cart is unchanged.",
+        );
+    });
+  }
+  useEffect(() => {
+    if (!pending) return;
+    const timer = window.setTimeout(
+      () => {
+        decide(null);
+        setQuote(null);
+        warn(
+          pending.state === "CANCEL_PENDING"
+            ? "Cancellation expired. Request cancellation again."
+            : "Preview expired. Review the cart again.",
+        );
+      },
+      Math.max(0, Date.parse(pending.expires_at) - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [pending]);
+  const disabled = busy || !profile;
+  const suggestions = [
+    { icon: Utensils, text: "Browse restaurants" },
+    { icon: Leaf, text: "Find a vegetarian meal" },
+    { icon: Sparkles, text: "Something spicy" },
+    { icon: Truck, text: "Track my order" },
+  ];
+  return (
+    <main className="workspace" data-tab={tab}>
+      <header>
+        <div className="wrap">
+          <Brand />
+          <span className="location">
+            <MapPin size={16} />
+            {profile?.city || "Connecting"}
+          </span>
+          <div className="nav">
+            <button
+              aria-label="Saved preferences"
+              onClick={() => dialog.current?.showModal()}
+            >
+              <Heart />
+              <span>Preferences</span>
+            </button>
+            <button disabled={busy} aria-label="Sign out" onClick={leave}>
+              <LogOut />
+              <span>Sign out</span>
+            </button>
+          </div>
+        </div>
+      </header>
+      <div className="tabs">
+        <button
+          className={tab === "chat" ? "chosen" : ""}
+          onClick={() => show("chat")}
+        >
+          <Sparkles /> Chat
+        </button>
+        <button
+          className={tab === "cart" ? "chosen" : ""}
+          onClick={() => show("cart")}
+        >
+          <ShoppingBag />
+          Cart & orders ({cart.items.length})
+        </button>
+      </div>
+      {error && (
+        <div role="alert" className="wrap banner">
+          {error}
+          <button onClick={() => warn("")} aria-label="Dismiss">
+            <X />
+          </button>
+        </div>
+      )}
+      <div className="wrap grid">
+        <section className="conversation">
+          <div className="feed" ref={feed}>
+            {posts.length === 0 ? (
+              <div className="welcome">
+                <Genie />
+                <h1>
+                  What are you <i>craving?</i>
+                </h1>
+                <p>
+                  Tell me what sounds good. I’ll keep your food profile in mind.
+                </p>
+                <div className="quick">
+                  {suggestions.map(({ icon: Icon, text }) => (
+                    <button
+                      disabled={disabled}
+                      key={text}
+                      onClick={() => send(text)}
+                    >
+                      <Icon />
+                      {text}
+                      <ChevronRight />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="posts" role="log" aria-label="Conversation">
+                {posts.map((m, i) =>
+                  m.kind === "options" ? (
+                    <Options
+                      key={i}
+                      items={m.options!}
+                      send={send}
+                      busy={disabled}
+                    />
+                  ) : (
+                    <div key={i} className={"post " + m.kind}>
+                      {m.kind === "tool" && <Activity size={15} />}
+                      {m.kind === "bot" && <Sparkles size={17} />}
+                      {m.text}
+                    </div>
+                  ),
+                )}
+              </div>
+            )}
+          </div>
+          <div className="composer">
+            <div className="activity" role="status">
+              {busy ? (
+                <>
+                  <span className="dot" /> Working…{" "}
+                  {pulse > 0 ? "· Heartbeat " + pulse : ""}
+                </>
+              ) : fake ? (
+                "Demo model · Browse menus, add items, then review your cart."
+              ) : (
+                "Genie · Confirm every order before placement."
+              )}
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                send(draft);
+              }}
+            >
+              <input
+                maxLength={1200}
+                value={draft}
+                onChange={(e) => type(e.target.value)}
+                aria-label="Message Genie"
+                placeholder="Ask Genie about food or your order…"
+              />
+              <button
+                disabled={disabled || !draft.trim()}
+                aria-label="Send message"
+              >
+                <SendHorizontal />
+              </button>
+            </form>
+          </div>
+        </section>
+        <aside ref={side}>
+          {pending && (
+            <Approval
+              key={pending.confirmation_id}
+              decision={pending}
+              quote={quote}
+              act={act}
+              busy={busy}
+            />
+          )}
+          {pollError && <div role="alert">{pollError}</div>}
+          {order && (
+            <Tracking
+              order={order}
+              busy={
+                busy ||
+                !!(pending && Date.parse(pending.expires_at) > Date.now())
+              }
+              cancel={() => send("cancel " + order.order_id, "Cancel my order")}
+            />
+          )}
+          <Basket
+            cart={cart}
+            busy={disabled}
+            edit={edit}
+            review={() => send("checkout", "Review my order")}
+          />
+          {profile && (
+            <ProfileCard
+              diet={profile.diet}
+              allergens={profile.allergens}
+              budget={profile.budget_paise}
+            />
+          )}
+          {profile?.warning && <div role="alert">{profile.warning}</div>}
+        </aside>
+      </div>
+      <dialog ref={dialog}>
+        <h3>
+          <Heart /> Saved preferences
+          <button aria-label="Close" onClick={() => dialog.current?.close()}>
+            <X />
+          </button>
+        </h3>
+        <p>
+          Tell Genie “I prefer spicy” or “I prefer South Indian” to save a
+          preference.
+        </p>
+        {prefs.length === 0 ? (
+          <p>No saved preferences yet.</p>
+        ) : (
+          prefs.map((p) => (
+            <div className="spread line" key={p.id}>
+              <span>
+                <Check size={16} /> {p.preference}
+              </span>
+              <button
+                className="remove"
+                disabled={busy}
+                aria-label={"Delete " + p.preference}
+                onClick={() =>
+                  void run(async () => {
+                    await client.json(
+                      "/api/genie/preferences/" + encodeURIComponent(p.id),
+                      "DELETE",
+                    );
+                    await refreshPrefs();
+                  })
+                }
+              >
+                <Trash2 />
+              </button>
+            </div>
+          ))
+        )}
+        {error && <div role="alert">{error}</div>}
+      </dialog>
+    </main>
+  );
+}

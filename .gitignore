@@ -7,3 +7,9 @@ data/
 
 .pgtest/
 evals/results/
+web/node_modules/
+web/dist/
+web/.env*
+!web/.env.example
+web/.vercel/
+web/*.tsbuildinfo
