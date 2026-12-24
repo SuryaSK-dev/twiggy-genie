@@ -343,3 +343,50 @@ async def test_structured_outcomes(free, account, monkeypatch, reply, expected):
         )
     assert action == expected and calls == 1
     assert not view_cart(uid)["items"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "function,kind",
+    [
+        ({"name": "get_menu"}, "KeyError"),
+        ({"name": "get_menu", "arguments": "{bad-model-value"}, "JSONDecodeError"),
+        ({"name": "get_menu", "arguments": "[]"}, "TypeError"),
+        ({"name": "add_to_cart", "arguments": "{}"}, "TypeError"),
+    ],
+)
+async def test_bad_model_call(free, account, monkeypatch, caplog, function, kind):
+    token, _ = account()
+    mock_provider(monkeypatch, [{"tool_calls": [{"function": function}]}])
+    trace = {}
+    async with client(free, token) as c:
+        assert await real_turn(c, free, "lunch", Counter(), trace) == (
+            "must_clarify",
+            0,
+        )
+    assert trace["diagnostic"]["exception_type"] == kind
+    assert trace["diagnostic"]["step"] in (
+        "decode_tool_arguments",
+        "validate_arguments",
+    )
+    assert "bad-model-value" not in caplog.text + json.dumps(trace)
+
+
+@pytest.mark.anyio
+async def test_generic_failure_diagnostic(free, account, monkeypatch, caplog):
+    token, _ = account()
+
+    async def broken(*args):
+        raise RuntimeError("private-detail")
+
+    monkeypatch.setenv("GEMINI_API_KEY", "mock")
+    monkeypatch.setattr(llm.Providers, "propose", broken)
+    trace = {}
+    async with client(free, token) as c:
+        assert await real_turn(c, free, "lunch", Counter(), trace) == ("error", 0)
+    assert trace["error_code"] == "UNAVAILABLE"
+    assert trace["diagnostic"] == {
+        "step": "model_request",
+        "exception_type": "RuntimeError",
+    }
+    assert "private-detail" not in caplog.text + json.dumps(trace)

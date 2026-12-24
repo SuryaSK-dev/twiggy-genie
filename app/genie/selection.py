@@ -210,8 +210,15 @@ def selection(
     )
     if any(not a.strip(" _-") for a in avoid):
         return Selection(reason="UNVERIFIABLE_ALLERGEN")
-    for restriction in (kind[1] if kind else "nonveg", spec.diet or "nonveg"):
-        issue = check(diet(restriction), avoid, dish, True, subtotal + total, cap)
+    try:
+        restrictions = [
+            diet(kind[1]) if kind else "nonveg",
+            diet(spec.diet or "nonveg"),
+        ]
+    except ValueError:
+        return Selection(reason="INVALID_CONSTRAINTS")
+    for restriction in restrictions:
+        issue = check(restriction, avoid, dish, True, subtotal + total, cap)
         if issue:
             return Selection(reason=issue.code)
     low, high = bounds.min_spice_level, bounds.max_spice_level

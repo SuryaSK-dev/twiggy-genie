@@ -56,6 +56,8 @@ async def real_turn(
             trace["error_code"] = data["code"]
         elif kind == "done":
             trace["attempts"] = data["attempts"]
+            if "diagnostic" in data:
+                trace["diagnostic"] = data["diagnostic"]
             calls = data.get("mcp_calls", calls)
             done = True
     reply = "".join(words)

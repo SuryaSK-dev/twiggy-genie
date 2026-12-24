@@ -86,6 +86,8 @@ async def chat(uid: Account, body: Message, request: Request):
 
     async def produce():
         mcp_calls.set(0)
+        llm.diagnostic.set(None)
+        llm.step_name.set("start_chat")
         try:
             if isinstance(model, llm.Providers):
                 model.require_key()
@@ -107,6 +109,7 @@ async def chat(uid: Account, body: Message, request: Request):
                     if kind == "tool_result" and data["name"] == "track_order":
                         await queue.put(("order_update", data["data"]))
         except Exception as exc:  # noqa: BLE001 - map transport failures without diagnostics
+            llm.record_failure(exc)
             await queue.put(("error", asdict(unwrap(exc).failure)))
         finally:
             meta = (
@@ -114,6 +117,8 @@ async def chat(uid: Account, body: Message, request: Request):
                 if isinstance(model, llm.Providers)
                 else {}
             )
+            if llm.diagnostic.get():
+                meta["diagnostic"] = llm.diagnostic.get()
             meta["mcp_calls"] = mcp_calls.get()
             await queue.put(("done", meta))
 

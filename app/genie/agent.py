@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from app.cart import invalidate_preview
 from app.domain import DomainError
 from app.genie.context import compact
-from app.genie.llm import Model, Proposal, Providers
+from app.genie.llm import Model, Proposal, Providers, record_failure, step_name
 from app.genie.memory import (
     menu_for,
     order_epoch,
@@ -91,6 +91,11 @@ async def channel(credential: str):
 
 async def invoke(session: ClientSession, name: str, **args) -> dict:
     mcp_calls.set(mcp_calls.get() + 1)
+    step_name.set(
+        "mcp_" + name
+        if name in ALLOW | {"preview_order", "place_order", "cancel_order"}
+        else "mcp_call"
+    )
     reply = await session.call_tool(name, args)
     data = reply.structuredContent or {}
     if reply.isError:
@@ -465,6 +470,7 @@ async def _turn(
         broadened = False
         for iteration in range(8):
             automatic = bool(forced)
+            step_name.set("model_request")
             step = (
                 forced.popleft()
                 if forced
@@ -473,13 +479,38 @@ async def _turn(
                 )
             )
             used += step.tokens
+            step_name.set("validate_arguments")
             name, args = step.name, step.args
+            if (
+                not isinstance(name, str)
+                or not isinstance(args, dict)
+                or any(k in args for k in ("session", "name"))
+                or (
+                    name == "get_menu"
+                    and not isinstance(args.get("restaurant_id"), str)
+                )
+                or (
+                    name == "add_to_cart"
+                    and (
+                        not isinstance(args.get("dish_id"), str)
+                        or type(args.get("quantity", 1)) is not int
+                    )
+                )
+            ):
+                record_failure(TypeError())
+                yield (
+                    "token",
+                    {
+                        "action": "must_clarify",
+                        "text": "Which restaurant or menu item did you mean?",
+                    },
+                )
+                break
             if not name:
                 yield "token", {"text": clean(step.text, credential)}
                 break
             if (
                 name not in ALLOW | HARNESS | REPLIES
-                or not isinstance(args, dict)
                 or args.get("mode") == "swap"
                 or set(args)
                 & {
@@ -706,6 +737,7 @@ async def _turn(
                         requested = [
                             label for label in menu_names if label in item.casefold()
                         ]
+                        step_name.set("validate_selection")
                         why = selection(
                             item,
                             dish,

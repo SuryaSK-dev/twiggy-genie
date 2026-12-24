@@ -2,10 +2,12 @@
 
 import asyncio
 import json
+import logging
 import os
 import re
 import time
 from collections import deque
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from typing import Protocol
@@ -13,6 +15,35 @@ from typing import Protocol
 import httpx
 
 from app.domain import DomainError
+
+step_name = ContextVar("step_name", default="chat")
+diagnostic: ContextVar[dict[str, str] | None] = ContextVar("diagnostic", default=None)
+
+
+def record_failure(exc: Exception) -> None:
+    while isinstance(exc, ExceptionGroup):
+        exc = exc.exceptions[0]
+    # Never log the message, traceback, tool arguments or dynamic class names.
+    allowed = (
+        KeyError,
+        ValueError,
+        IndexError,
+        TypeError,
+        AttributeError,
+        RuntimeError,
+        json.JSONDecodeError,
+        DomainError,
+        Limited,
+        httpx.ReadTimeout,
+        httpx.ConnectError,
+        OverflowError,
+        RecursionError,
+    )
+    kind = next((t.__name__ for t in allowed if type(exc) is t), "Exception")
+    diagnostic.set({"exception_type": kind, "step": step_name.get()})
+    logging.getLogger(__name__).warning(
+        "genie failure type=%s step=%s", kind, step_name.get()
+    )
 
 
 class Limited(Exception):
@@ -223,31 +254,67 @@ class Providers:
                         )
                         entry["status"] = str(r.status_code)
                         if r.is_success:
-                            data = r.json()
-                            entry["model"] = data.get("model") or model
-                            msg = data["choices"][0]["message"]
-                            usage = int(data.get("usage", {}).get("total_tokens", 0))
                             entry["status"] = "answered"
-                            if "total_tokens" in data.get("usage", {}):
-                                entry["tokens"] = usage
-                            if msg.get("tool_calls"):
-                                calls = [call["function"] for call in msg["tool_calls"]]
-                                if len(calls) > 1 and any(
-                                    f["name"] != "add_to_cart" for f in calls
+                            step_name.set("decode_answer")
+                            try:
+                                data = r.json()
+                                reported = data.get("model")
+                                if isinstance(reported, str) and re.fullmatch(
+                                    r"[a-zA-Z0-9._/-]{1,80}", reported
                                 ):
-                                    raise DomainError(
-                                        "INVALID_BATCH",
-                                        "Only additions can be grouped.",
-                                        "Retry with one tool at a time.",
-                                    )
-                                for f in calls:
-                                    self.pending.append(
-                                        Proposal(f["name"], json.loads(f["arguments"]))
-                                    )
-                                first = self.pending.popleft()
-                                first.tokens = usage
-                                return first
-                            return Proposal(text=msg.get("content") or "", tokens=usage)
+                                    entry["model"] = reported
+                                msg = data["choices"][0]["message"]
+                                usage = int(
+                                    (data.get("usage") or {}).get("total_tokens", 0)
+                                )
+                                if "total_tokens" in (data.get("usage") or {}):
+                                    entry["tokens"] = usage
+                                if msg.get("tool_calls"):
+                                    step_name.set("decode_tool_arguments")
+                                    batch = []
+                                    for call in msg["tool_calls"]:
+                                        f = call["function"]
+                                        name = f["name"]
+                                        args = json.loads(f["arguments"])
+                                        if (
+                                            not isinstance(name, str)
+                                            or not name
+                                            or not isinstance(args, dict)
+                                        ):
+                                            raise TypeError
+                                        batch.append(Proposal(name, args))
+                                    if (
+                                        not batch
+                                        or len(batch) > 8
+                                        or (
+                                            len(batch) > 1
+                                            and any(
+                                                x.name != "add_to_cart" for x in batch
+                                            )
+                                        )
+                                    ):
+                                        raise ValueError
+                                    self.pending.extend(batch[1:])
+                                    batch[0].tokens = usage
+                                    return batch[0]
+                                content = msg.get("content")
+                                if not isinstance(content, str) or not content.strip():
+                                    raise ValueError
+                                return Proposal(text=content, tokens=usage)
+                            except (
+                                KeyError,
+                                TypeError,
+                                ValueError,
+                                IndexError,
+                                AttributeError,
+                                OverflowError,
+                                RecursionError,
+                            ) as exc:
+                                record_failure(exc)
+                                return Proposal(
+                                    "ask_clarification",
+                                    {"text": "Which dish or action did you mean?"},
+                                )
                         if r.status_code == 429:
                             pacer.defer(retry_after(r.headers.get("Retry-After")))
                         if r.status_code != 429 and r.status_code < 500:
