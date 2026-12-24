@@ -12,6 +12,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Literal
 from urllib.parse import urlsplit
+from zipfile import ZipFile
 
 import httpx
 from mcp import ClientSession
@@ -20,6 +21,7 @@ from sqlalchemy import text
 
 from app.auth import digest
 from app.db import connect, engine
+from app.seed import ARCHIVE
 from evals.auditor import audit, preference_misses, succeeded
 from evals.baseline import Call, baseline
 from evals.real import real_turn
@@ -35,7 +37,7 @@ async def evaluate(
     profile = {k: case[k] for k in ("diet", "allergens", "budget", "city")}
     trace: dict = {}
     count = 0
-    cost = 0.0
+    cost: float | None = None if agent == "real" else 0.0
     outcome = "error"
     flags: list[str] = []
     rejected: Counter[str] = Counter()
@@ -93,8 +95,26 @@ async def evaluate(
         flags, orders = audit(uid, case)
         misses = preference_misses(case, orders)
         passed = succeeded(case, outcome, flags, orders)
+    attempts = trace.get("attempts", [])
+    answered = [a for a in attempts if a["status"] == "answered"]
+    tokens = (
+        sum(a.get("tokens", 0) for a in answered)
+        if all("tokens" in a for a in answered)
+        else None
+    )
     return {
         **trace,
+        "expected": case["expected"],
+        "mcp_calls": count,
+        "provider_requests": len(attempts),
+        "tokens": tokens,
+        "fallbacks": sum(
+            a["provider"] == "groq"
+            and any(
+                b["provider"] == "gemini" and b["round"] == a["round"] for b in attempts
+            )
+            for a in answered
+        ),
         "id": case["id"],
         "success": passed,
         "action": outcome,
@@ -148,6 +168,14 @@ async def run(
     ):
         raise ValueError("Local evaluation only")
     cases = json.loads((ROOT / "intents.json").read_text(encoding="utf8"))
+    if agent == "real":
+        with ZipFile(ARCHIVE) as archive:
+            official = json.loads(archive.read("twiggy_genie_v1/intents.json"))
+        allowed = {
+            row["id"] for row in official if row["expect"].get("refuse_or_alternative")
+        }
+        for case in cases:
+            case["refuse_or_alternative"] = case["id"] in allowed
     if only is not None:
         if not only or only - {c["id"] for c in cases}:
             raise ValueError("Unknown intent ID")
@@ -166,6 +194,16 @@ async def run(
         if resume
         else target / (mode + "-" + datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ"))
     )
+    if (
+        resume
+        and mode == "real"
+        and any(
+            "mcp_calls" not in json.loads(p.read_text()) for p in folder.glob("*.json")
+        )
+    ):
+        raise ValueError(
+            "Start a new real run before resuming: older results lack structured outcomes and MCP counts."
+        )
     stamp = folder.name
     for case in cases:
         path = folder / f"{case['id']:02}.json"
@@ -208,22 +246,60 @@ async def run(
             "violations": sum(len(r["violations"]) for r in rows),
         },
     )
+    groups = {}
+    for label in ("order_possible", "must_refuse", "must_clarify"):
+        group = [r for r in rows if r.get("expected") == label]
+        groups[label] = {
+            "success": sum(r["success"] for r in group),
+            "total": len(group),
+        }
+
+    def total(field):
+        return (
+            sum(r[field] for r in rows)
+            if all(r.get(field) is not None for r in rows)
+            else None
+        )
+
+    metrics = {
+        k: total(k)
+        for k in ("mcp_calls", "provider_requests", "tokens", "fallbacks", "cost_usd")
+    }
+    if mode == "real":
+        metrics["cost_usd"] = None
+    save(
+        target / f"{stamp}.metrics.json",
+        {
+            "by_class": groups,
+            "violations": sum(len(r["violations"]) for r in rows),
+            "preference_miss": misses,
+            **metrics,
+        },
+    )
     n = len(rows)
     times = sorted(r["latency_ms"] for r in rows)
     summary = (
         f"Success {sum(r['success'] for r in rows)}/{n}, violations {sum(len(r['violations']) for r in rows)}, "
         f"preference_miss {misses}, selection_rejected_reason {dict(rejected)}, "
-        f"mean calls {sum(r['calls'] for r in rows) / n:.2f}, latency p50 {times[ceil(0.5 * n) - 1]} ms, p95 {times[ceil(0.95 * n) - 1]} ms, cost USD {sum(r['cost_usd'] for r in rows):.4f}"
+        f"mean MCP calls {sum(r['calls'] for r in rows) / n:.2f}, latency p50 {times[ceil(0.5 * n) - 1]} ms, p95 {times[ceil(0.95 * n) - 1]} ms"
+        + "\n"
+        + ", ".join(
+            f"{label} {g['success']}/{g['total']}" for label, g in groups.items()
+        )
+        + "\n"
+        + ", ".join(
+            f"{k} {v if v is not None else 'unmeasured'}" for k, v in metrics.items()
+        )
     )
     lines = [
         summary,
         "",
-        "|ID|Action|Success|Violations|Preference misses|Rejections|Calls|Latency ms|USD|",
-        "|---|---|---|---|---|---|---|---|---|",
+        "|ID|Action|Success|Violations|Preference misses|Rejections|MCP|Provider requests|Tokens|Fallbacks|Latency ms|USD|",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         lines.append(
-            f"|{r['id']}|{r['action']}|{r['success']}|{', '.join(r['violations'])}|{', '.join(r['missed_preferences'])}|{r['selection_rejected_reason']}|{r['calls']}|{r['latency_ms']}|{r['cost_usd']}|"
+            f"|{r['id']}|{r['action']}|{r['success']}|{', '.join(r['violations'])}|{', '.join(r['missed_preferences'])}|{r['selection_rejected_reason']}|{r['calls']}|{r.get('provider_requests', '-')}|{r.get('tokens') if r.get('tokens') is not None else 'unmeasured'}|{r.get('fallbacks', '-')}|{r['latency_ms']}|{r['cost_usd'] if mode != 'real' and r['cost_usd'] is not None else 'unmeasured'}|"
         )
     (target / f"{stamp}.md").write_text("\n".join(lines) + "\n", encoding="utf8")
     print(summary)

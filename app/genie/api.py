@@ -15,7 +15,7 @@ from app.auth import identity
 from app.db import connect
 from app.domain import DomainError
 from app.genie import checkout, llm
-from app.genie.agent import clean, turn
+from app.genie.agent import clean, mcp_calls, turn
 from app.genie.preferences import remember
 from app.genie.preferences import router as preferences_router
 
@@ -85,6 +85,7 @@ async def chat(uid: Account, body: Message, request: Request):
     queue: asyncio.Queue = asyncio.Queue()
 
     async def produce():
+        mcp_calls.set(0)
         try:
             if isinstance(model, llm.Providers):
                 model.require_key()
@@ -113,6 +114,7 @@ async def chat(uid: Account, body: Message, request: Request):
                 if isinstance(model, llm.Providers)
                 else {}
             )
+            meta["mcp_calls"] = mcp_calls.get()
             await queue.put(("done", meta))
 
     async def stream():

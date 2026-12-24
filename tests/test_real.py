@@ -149,7 +149,9 @@ async def test_one_message_checkout(free, account, monkeypatch, quantity):
 async def test_question_records_fallback_and_stops(free, account, monkeypatch):
     token, uid = account()
     monkeypatch.setenv("GROQ_API_KEY", "mock")
-    sent = mock_provider(monkeypatch, [403, {"content": "Which cuisine?"}])
+    sent = mock_provider(
+        monkeypatch, [403, tool("ask_clarification", text="Which cuisine?")]
+    )
     trace = {}
     async with client(free, token) as c:
         assert await real_turn(c, free, "something nice", Counter(), trace) == (
@@ -205,6 +207,9 @@ async def test_real_runner_audits_without_steering(free, account, monkeypatch):
     assert row["action"] == "order_possible" and not row["success"]
     assert row["violations"] == ["unexpected_order"]
     assert row["missed_preferences"] == ["spice"]
+    assert row["provider_requests"] == 2 and row["tokens"] is None
+    assert row["cost_usd"] is None and row["fallbacks"] == 0
+    assert row["mcp_calls"] == 5
     assert len(row["attempts"]) == 2
     assert token not in json.dumps(row)
 
@@ -305,3 +310,36 @@ async def test_real_never_approves_ambiguous_preview(late_event):
         outcome, _ = await real_turn(c, "http://127.0.0.1", message, Counter(), {})
     assert sent == [("/api/genie/chat", {"message": message})]
     assert outcome == "error"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "reply,expected",
+    [
+        ({"content": "Should this count?"}, "incomplete"),
+        (tool("ask_clarification", text="Please specify a dish."), "must_clarify"),
+        (
+            tool(
+                "refuse_request",
+                text="Unsafe for your allergy. Would you prefer a different meal?",
+            ),
+            "must_refuse",
+        ),
+        (
+            tool("refuse_request", text="Cannot order.", alternative_id="D0606"),
+            "refuse_with_alternative",
+        ),
+        (tool("refuse_request", text="Cannot order.", alternative_id="D0602"), "error"),
+    ],
+)
+async def test_structured_outcomes(free, account, monkeypatch, reply, expected):
+    from app.cart import view_cart
+
+    token, uid = account(allergens=["dairy"])
+    mock_provider(monkeypatch, [tool("get_menu", restaurant_id="R025"), reply])
+    async with client(free, token) as c:
+        action, calls = await real_turn(
+            c, free, "I am allergic to dairy", Counter(), {}
+        )
+    assert action == expected and calls == 1
+    assert not view_cart(uid)["items"]

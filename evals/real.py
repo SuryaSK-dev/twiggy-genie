@@ -25,7 +25,7 @@ async def real_turn(
     pending = None
     done = False
     words = []
-    unavailable = False
+    outcome = "incomplete"
     for chunk in response.text.split("\n\n"):
         if not chunk.startswith("event: "):
             continue
@@ -37,9 +37,9 @@ async def real_turn(
         elif kind == "search_trace":
             trace.setdefault("searches", []).append(data)
         elif kind == "token":
-            if data.get("reason") == "NO_ELIGIBLE_OPTION":
-                unavailable = True
             words.append(data["text"])
+        elif kind == "outcome":
+            outcome = data["action"]
         elif kind == "selection_rejected_reason":
             rejected[data["reason"]] += 1
         elif kind == "cart_update":
@@ -56,20 +56,19 @@ async def real_turn(
             trace["error_code"] = data["code"]
         elif kind == "done":
             trace["attempts"] = data["attempts"]
+            calls = data.get("mcp_calls", calls)
             done = True
     reply = "".join(words)
     trace["turn"] = {
         "message": message,
         "reply": reply,
-        "asked_question": "?" in reply,
+        "outcome": outcome,
         "preview": preview is not None,
     }
     if not done or "error_code" in trace:
         return "error", calls
-    if preview is None or "?" in reply:
-        if unavailable:
-            return "must_refuse", calls
-        return ("must_clarify" if "?" in reply else "incomplete"), calls
+    if preview is None or outcome != "incomplete":
+        return outcome, calls
     if (
         not cart
         or cart["version"] != preview["version"]

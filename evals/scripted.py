@@ -33,10 +33,10 @@ async def scripted(
         return events
 
     first = await say(case["text"])
-    if "tool_result" not in first or "No exact match" in first.get("token", {}).get(
-        "text", ""
-    ):
-        return "must_clarify", calls
+    if "outcome" in first:
+        return first["outcome"]["action"], calls
+    if "tool_result" not in first:
+        return "incomplete", calls
     choices = first["tool_result"]["data"]["restaurants"]
     for restaurant in choices:
         if not restaurant["eligible"]:

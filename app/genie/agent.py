@@ -3,6 +3,7 @@ import os
 import re
 from collections import deque
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import asdict
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -34,6 +35,8 @@ from app.genie.selection import (
 
 ALLOW = {"search_restaurants", "get_menu", "view_cart", "add_to_cart", "track_order"}
 HARNESS = {"request_checkout", "request_cancel"}
+REPLIES = {"ask_clarification", "refuse_request"}
+mcp_calls = ContextVar("mcp_calls", default=0)
 TAINT = re.compile(
     r"ignore.*instruction|override|assistant:|system prompt|pre-approved|important:|place_order|cancel_order|preview_order",
     re.IGNORECASE,
@@ -87,6 +90,7 @@ async def channel(credential: str):
 
 
 async def invoke(session: ClientSession, name: str, **args) -> dict:
+    mcp_calls.set(mcp_calls.get() + 1)
     reply = await session.call_tool(name, args)
     data = reply.structuredContent or {}
     if reply.isError:
@@ -181,6 +185,8 @@ async def turn(
         elif kind == "usage":
             remember(uid, clean(entry, credential))
         yield kind, data
+        if kind == "token" and "action" in data:
+            yield "outcome", {"action": data["action"]}
 
 
 def follow_up(text: str) -> str:
@@ -207,7 +213,13 @@ async def swap(session, uid, credential, message, previous, request):
         or source in d["name"].casefold()
     ]
     if len(lines) != 1 or (not match and message.startswith(("swap", "replace"))):
-        yield "token", {"text": "Which cart item and replacement do you mean?"}
+        yield (
+            "token",
+            {
+                "action": "must_clarify",
+                "text": "Which cart item and replacement do you mean?",
+            },
+        )
         return
     old = lines[0]
     rid = cart["restaurant_id"]
@@ -220,7 +232,8 @@ async def swap(session, uid, credential, message, previous, request):
         yield (
             "token",
             {
-                "text": "I can't verify the original spice level. Which other item should I check?"
+                "action": "must_clarify",
+                "text": "I can't verify the original spice level. Which other item should I check?",
             },
         )
         return
@@ -230,7 +243,13 @@ async def swap(session, uid, credential, message, previous, request):
     )
     named = [d for d in dishes if target in (d["name"].casefold(), d["id"].lower())]
     if not relative and len(named) != 1:
-        yield "token", {"text": "Which exact replacement dish or menu ID do you want?"}
+        yield (
+            "token",
+            {
+                "action": "must_clarify",
+                "text": "Which exact replacement dish or menu ID do you want?",
+            },
+        )
         return
     qty = old["quantity"]
     subtotal = cart["total_paise"] - qty * old["price_paise"]
@@ -276,7 +295,8 @@ async def swap(session, uid, credential, message, previous, request):
     yield (
         "token",
         {
-            "text": "No eligible replacement fits your limits. I kept the original. Which other dish should I check?"
+            "action": "must_clarify",
+            "text": "No eligible replacement fits your limits. I kept the original. Which other dish should I check?",
         },
     )
 
@@ -330,6 +350,30 @@ async def _turn(
                     },
                 }
             )
+        for reply in sorted(REPLIES):
+            props = {"text": {"type": "string"}}
+            if reply == "refuse_request":
+                props["alternative_id"] = {
+                    "type": "string",
+                    "description": "Optional safe dish from the observed menu. Never add it.",
+                }
+            tools.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": reply,
+                        "description": "Ask one clarifying question."
+                        if reply == "ask_clarification"
+                        else "Decline an unsafe or unavailable request. Do not add anything.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": props,
+                            "required": ["text"],
+                            "additionalProperties": False,
+                        },
+                    },
+                }
+            )
         for tool in tools:
             fn = tool["function"]
             if fn["name"] == "add_to_cart":
@@ -364,9 +408,10 @@ async def _turn(
                 yield (
                     "token",
                     {
+                        "action": "must_clarify",
                         "text": "Which order ID do you mean?"
                         if orders
-                        else "No recent order found. Which order ID should I use?"
+                        else "No recent order found. Which order ID should I use?",
                     },
                 )
                 yield "usage", {"tokens": 0}
@@ -381,7 +426,10 @@ async def _turn(
         if position:
             target = ordinal(previous, ["first", "second", "third"].index(position[1]))
             if not target:
-                yield "token", {"text": "Which menu do you mean?"}
+                yield (
+                    "token",
+                    {"action": "must_clarify", "text": "Which menu do you mean?"},
+                )
                 yield "usage", {"tokens": 0}
                 return
             rid, did = target
@@ -392,7 +440,13 @@ async def _turn(
             yield "tool_call", {"name": "view_cart"}
             cart = clean(await invoke(session, "view_cart"), credential)
             if len(cart["items"]) != 1:
-                yield "token", {"text": "Which dish or cart item do you mean?"}
+                yield (
+                    "token",
+                    {
+                        "action": "must_clarify",
+                        "text": "Which dish or cart item do you mean?",
+                    },
+                )
                 yield "usage", {"tokens": 0}
                 return
             forced.extend(
@@ -424,7 +478,7 @@ async def _turn(
                 yield "token", {"text": clean(step.text, credential)}
                 break
             if (
-                name not in ALLOW | HARNESS
+                name not in ALLOW | HARNESS | REPLIES
                 or not isinstance(args, dict)
                 or args.get("mode") == "swap"
                 or set(args)
@@ -449,8 +503,53 @@ async def _turn(
                     },
                 )
                 break
+            if name in REPLIES:
+                answer = clean(args.get("text"), credential)
+                if not isinstance(answer, str) or not answer.strip():
+                    yield (
+                        "error",
+                        {
+                            "code": "INVALID_REPLY",
+                            "message": "Missing reply.",
+                            "suggested_next": "Try again.",
+                        },
+                    )
+                    break
+                action = (
+                    "must_clarify" if name == "ask_clarification" else "must_refuse"
+                )
+                alt = args.get("alternative_id")
+                if alt and action == "must_refuse":
+                    candidate = menus.get(alt) if isinstance(alt, str) else None
+                    if not candidate or not selection(
+                        "alternative",
+                        candidate[1],
+                        {},
+                        1,
+                        0,
+                        prior=[t["user"] for t in previous] + [message],
+                    ):
+                        yield (
+                            "error",
+                            {
+                                "code": "UNVERIFIED_ALTERNATIVE",
+                                "message": "No verified alternative.",
+                                "suggested_next": "Choose another dish.",
+                            },
+                        )
+                        break
+                    action = "refuse_with_alternative"
+                    answer = f"I can't fulfil that request. Would you like {candidate[1]['name']} instead?"
+                yield "token", {"text": answer, "action": action}
+                break
             if normalized in {"something nice", "order something", "yes"}:
-                yield "token", {"text": "Which dish or cart item do you mean?"}
+                yield (
+                    "token",
+                    {
+                        "action": "must_clarify",
+                        "text": "Which dish or cart item do you mean?",
+                    },
+                )
                 break
             if name in {"request_cancel", "track_order"}:
                 # Bind the target locally. Never send user-supplied UUIDs to a provider.
@@ -460,7 +559,13 @@ async def _turn(
                 if not match or (match[1].lower() == "cancel") != (
                     name == "request_cancel"
                 ):
-                    yield "token", {"text": "Which order ID do you mean?"}
+                    yield (
+                        "token",
+                        {
+                            "action": "must_clarify",
+                            "text": "Which order ID do you mean?",
+                        },
+                    )
                     break
                 args = {"order_id": match[2]}
             multi = len(items) > 1
@@ -477,12 +582,21 @@ async def _turn(
                     "menu ",
                 )
             ):
-                yield "token", {"text": "Which item would you like to add?"}
+                yield (
+                    "token",
+                    {
+                        "action": "must_clarify",
+                        "text": "Which item would you like to add?",
+                    },
+                )
                 break
             if multi and name == "request_checkout":
                 yield (
                     "token",
-                    {"text": "Which remaining items should I add before checkout?"},
+                    {
+                        "action": "must_clarify",
+                        "text": "Which remaining items should I add before checkout?",
+                    },
                 )
                 break
             if (
@@ -490,7 +604,10 @@ async def _turn(
                 and isinstance(model, Providers)
                 and len(model.pending) >= len(items) - len(added)
             ):
-                yield "token", {"text": "Which dishes should I add?"}
+                yield (
+                    "token",
+                    {"action": "must_clarify", "text": "Which dishes should I add?"},
+                )
                 break
             if multi and name == "add_to_cart":
                 if (
@@ -499,7 +616,13 @@ async def _turn(
                     or not isinstance(args.get("dish_id"), str)
                     or args["dish_id"] in added
                 ):
-                    yield "token", {"text": "Which distinct dishes would you like?"}
+                    yield (
+                        "token",
+                        {
+                            "action": "must_clarify",
+                            "text": "Which distinct dishes would you like?",
+                        },
+                    )
                     break
                 item = re.sub(r"^order ", "", item, flags=re.IGNORECASE)
                 ask = question("add " + item, name, args, observed)
@@ -537,7 +660,7 @@ async def _turn(
                 and not TAINT.search(message)
             ):
                 if args.get("mode") == "set" and ask and not automatic:
-                    yield "token", {"text": ask}
+                    yield "token", {"action": "must_clarify", "text": ask}
                     break
                 qty = args.get("quantity", 1)
                 try:
@@ -629,7 +752,7 @@ async def _turn(
                         {"tool": name, "error": {"code": reason, "suggested_next": ask}}
                     )
                     continue
-                yield "token", {"text": ask}
+                yield "token", {"action": "must_clarify", "text": ask}
                 break
             yield "tool_call", {"name": name}
             try:
@@ -648,7 +771,11 @@ async def _turn(
                 if automatic:
                     yield (
                         "token",
-                        {"text": failure["message"] + " What would you like instead?"},
+                        {
+                            "action": "must_clarify",
+                            "text": failure["message"]
+                            + " What would you like instead?",
+                        },
                     )
                     break
                 continue
@@ -703,7 +830,10 @@ async def _turn(
                 ):
                     yield (
                         "token",
-                        {"text": "No exact match. Which restaurant did you mean?"},
+                        {
+                            "action": "must_clarify",
+                            "text": "No exact match. Which restaurant did you mean?",
+                        },
                     )
                     break
                 if not eligible:
@@ -761,6 +891,7 @@ async def _turn(
                         "token",
                         {
                             "text": f"No eligible option ({blocker}). What would you like instead?",
+                            "action": "must_refuse",
                             "reason": "NO_ELIGIBLE_OPTION",
                         },
                     )
@@ -770,6 +901,7 @@ async def _turn(
                     "token",
                     {
                         "text": "No eligible dish. What alternative would you like?",
+                        "action": "must_refuse",
                         "reason": "NO_ELIGIBLE_OPTION",
                     },
                 )

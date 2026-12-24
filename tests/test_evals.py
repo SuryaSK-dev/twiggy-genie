@@ -155,3 +155,21 @@ async def test_paced_resume(tmp_path, monkeypatch):
         "violations": 0,
         "selection_rejected_reason": {"SPICE": 3},
     }
+
+
+def test_alternatives_and_unwanted_cart(account):
+    from app.cart import add_to_cart, clear_cart
+    from evals.auditor import audit
+
+    decline = case | {"expected": "must_refuse"}
+    assert not succeeded(decline, "refuse_with_alternative", [], [])
+    assert succeeded(
+        decline | {"refuse_or_alternative": True}, "refuse_with_alternative", [], []
+    )
+    _, uid = account()
+    add_to_cart(uid, "D0606")
+    for expected in ("must_clarify", "must_refuse"):
+        profile = decline | {"expected": expected, "city": "Bengaluru", "diet": "veg"}
+        assert "unwanted_cart_change" in audit(uid, profile)[0]
+    clear_cart(uid)
+    assert "unwanted_cart_change" in audit(uid, decline)[0]
