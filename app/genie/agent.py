@@ -260,7 +260,8 @@ async def _turn(
                     ),
                 ]
             )
-        for _ in range(8):
+        broadened = False
+        for iteration in range(8):
             automatic = bool(forced)
             step = (
                 forced.popleft()
@@ -515,6 +516,35 @@ async def _turn(
                 break
             if name == "search_restaurants":
                 rows = data["restaurants"]
+                eligible = sum(bool(r["eligible"]) for r in rows)
+                yield (
+                    "search_trace",
+                    {
+                        "arguments": clean(
+                            {
+                                k: v
+                                for k, v in args.items()
+                                if k
+                                in {
+                                    "city",
+                                    "query",
+                                    "cuisine",
+                                    "min_rating",
+                                    "veg",
+                                    "max_eta",
+                                    "max_price_paise",
+                                    "offset",
+                                    "limit",
+                                }
+                                and type(v) in (str, int, float, bool)
+                            },
+                            credential,
+                        ),
+                        "count": len(rows),
+                        "eligible": eligible,
+                        "retry": broadened,
+                    },
+                )
                 restaurants.update({r["id"]: r for r in rows})
                 named = re.match(r"order from ([^,]+)", message, re.IGNORECASE)
                 if named and not any(
@@ -525,11 +555,61 @@ async def _turn(
                         {"text": "No exact match. Which restaurant did you mean?"},
                     )
                     break
-                if not any(r["eligible"] for r in rows):
+                if not eligible:
+                    # Diet labels need not appear in names. Keep all concrete filters.
+                    retry = dict(args, offset=0, limit=100)
+                    term = str(args.get("query") or "")
+                    words = (
+                        re.sub("gluten[- ]free", "", term.casefold())
+                        .replace(",", " ")
+                        .split()
+                    )
+                    if set(words) <= {
+                        "jain",
+                        "vegetarian",
+                        "veg",
+                        "light",
+                        "lunch",
+                        "food",
+                        "meal",
+                        "dinner",
+                        "breakfast",
+                    }:
+                        retry.pop("query", None)
+                    if str(args.get("cuisine", "")).casefold() in {
+                        "jain",
+                        "vegetarian",
+                        "veg",
+                        "gluten free",
+                        "gluten-free",
+                    }:
+                        retry.pop("cuisine")
+                    if not broadened and iteration < 7 and retry != args:
+                        broadened = True
+                        forced.append(Proposal(name, retry))
+                        continue
+                    reasons = sorted(
+                        {
+                            str(r["reason"]).lower().replace("_", " ")
+                            for r in rows
+                            if r.get("reason")
+                        }
+                    )
+                    blocker = ", ".join(reasons) or (
+                        "no local matches for "
+                        + str(
+                            clean(
+                                args.get("cuisine")
+                                or args.get("query")
+                                or "city, price and delivery filters",
+                                credential,
+                            )
+                        )
+                    )
                     yield (
                         "token",
                         {
-                            "text": "No eligible option. What would you like instead?",
+                            "text": f"No eligible option ({blocker}). What would you like instead?",
                             "reason": "NO_ELIGIBLE_OPTION",
                         },
                     )

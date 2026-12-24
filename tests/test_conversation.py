@@ -207,3 +207,43 @@ async def test_multiple_orders_ask_and_are_scoped(chat, account):
         )
     other, _ = await chat(account(), "track my order")
     assert "No recent order" in other["token"]["text"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "city,avoid,rid,did,message",
+    [
+        ("Mumbai", [], "R002", "D0030", "get me a light jain lunch"),
+        ("Delhi", ["gluten"], "R009", "D0201", "jain food, gluten free"),
+    ],
+)
+async def test_retry_jain(host, monkeypatch, account, city, avoid, rid, did, message):
+    monkeypatch.setenv("GENIE_MCP_BASE", host)
+    credential, uid = account(city=city, diet="jain", allergens=avoid, budget=500)
+    args = {"query": "jain", "max_price_paise": 50000, "city": city, "veg": True}
+    fake = FakeLLM(
+        Proposal("search_restaurants", args),
+        Proposal("get_menu", {"restaurant_id": rid}),
+        add(did),
+    )
+    events = [e async for e in turn(uid, credential, message, fake, request, [])]
+    first, last = [data for kind, data in events if kind == "search_trace"]
+    assert first["count"] == 0 and last["eligible"] > 0
+    assert last["arguments"] == dict(
+        city=city, max_price_paise=50000, veg=True, limit=100, offset=0
+    )
+    assert dict(events)["cart_update"]["items"][0]["id"] == did
+
+
+@pytest.mark.anyio
+async def test_retry_preserves_cuisine(chat, account):
+    user = account(city="Hyderabad", allergens=["soy"], budget=500)
+    events, fake = await chat(
+        user,
+        "chinese food, I am allergic to soy",
+        Proposal("search_restaurants", {"cuisine": "Chinese", "query": "food"}),
+    )
+    assert events["search_trace"]["arguments"]["cuisine"] == "Chinese"
+    assert events["search_trace"]["retry"] and len(fake.contexts) == 1
+    assert events["token"]["reason"] == "NO_ELIGIBLE_OPTION"
+    assert "cart_update" not in events

@@ -34,6 +34,8 @@ async def real_turn(
         data = json.loads(line[6:])
         if kind == "tool_call":
             calls += 1
+        elif kind == "search_trace":
+            trace.setdefault("searches", []).append(data)
         elif kind == "token":
             if data.get("reason") == "NO_ELIGIBLE_OPTION":
                 unavailable = True
