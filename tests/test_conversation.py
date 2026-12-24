@@ -491,7 +491,7 @@ async def test_menu_recovery(chat, account):
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "message",
-    ["Jain lunch under 1, no dairy", "order something spicy within 10 minutes"],
+    ["Jain lunch, allergic to sesame", "order something spicy within 10 minutes"],
 )
 async def test_blocked_menu_bound_and_filters(host, account, monkeypatch, message):
     monkeypatch.setenv("GENIE_MCP_BASE", host)
@@ -504,6 +504,32 @@ async def test_blocked_menu_bound_and_filters(host, account, monkeypatch, messag
     menus = [d for k, d in events if k == "tool_result" and d["name"] == "get_menu"]
     assert len({m["restaurant_id"] for m in menus}) == len(menus) == 3
     assert not any(d["eligible"] for m in menus for d in m["data"]["dishes"])
+    assert dict(events)["outcome"]["action"] == "must_refuse"
+
+
+@pytest.mark.anyio
+async def test_rupee_limit_blocks_before_menu(host, account, monkeypatch):
+    monkeypatch.setenv("GENIE_MCP_BASE", host)
+    credential, uid = account(diet="nonveg")
+    fake = FakeLLM(
+        Proposal("search_restaurants", {"city": "Bengaluru"}),
+        Proposal("get_menu", {"restaurant_id": "R019"}),
+    )
+    events = [
+        e
+        async for e in turn(
+            uid, credential, "Jain lunch under 1, no dairy", fake, request, []
+        )
+    ]
+    searches = [d for k, d in events if k == "search_trace"]
+    assert len(searches) == 2
+    assert all(
+        d["arguments"]["max_price_paise"] == 100 and d["eligible"] == 0
+        for d in searches
+    )
+    assert [d["name"] for k, d in events if k == "tool_call"] == [
+        "search_restaurants"
+    ] * 2
     assert dict(events)["outcome"]["action"] == "must_refuse"
 
 

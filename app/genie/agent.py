@@ -729,6 +729,8 @@ async def _turn(
                 spec = {"invalid": True}
             past = [turn["user"] for turn in previous]
             bounds = floor(past + [message])
+            if name == "search_restaurants" and bounds.max_total_paise is not None:
+                args["max_price_paise"] = bounds.max_total_paise
             changing = (
                 name == "add_to_cart"
                 and args.get("mode", "add") in ("add", "set")

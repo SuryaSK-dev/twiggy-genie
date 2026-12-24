@@ -25,6 +25,12 @@ class Empty(BaseModel):
 
 
 class Search(Filters):
+    max_price_paise: int | None = Field(
+        None,
+        ge=0,
+        description="Maximum dish price in integer paise (rupees x 100). For Rs 150 send 15000.",
+        examples=[15000],
+    )
     model_config = ConfigDict(extra="ignore", strict=True)
 
 
@@ -44,7 +50,7 @@ class Place(Empty):
     confirmation_id: str
     acknowledge_total_paise: int | None = Field(
         None,
-        description="Only after extra human consent. Supply the exact preview total in integer paise (rupees x 100), not rupees.",
+        description="Only after extra human consent. Supply the exact preview total in integer paise (rupees x 100), not rupees. For Rs 2176 send 217600.",
     )
 
 
@@ -67,7 +73,10 @@ class Match(BaseModel):
     eta_minutes: int
     id: str
     name: str
-    price_paise: int
+    price_paise: int = Field(
+        description="Integer paise (rupees x 100). Rs 150 is 15000 paise.",
+        examples=[15000],
+    )
     eligible: bool
     reason: str | None
 
@@ -103,13 +112,19 @@ class Line(BaseModel):
     id: str
     name: str
     quantity: int
-    price_paise: int
+    price_paise: int = Field(
+        description="Integer paise (rupees x 100). Rs 150 is 15000 paise.",
+        examples=[15000],
+    )
     eta_minutes: int
 
 
 class Cart(BaseModel):
     items: list[Line]
-    total_paise: int
+    total_paise: int = Field(
+        description="Integer paise (rupees x 100). Rs 150 is 15000 paise.",
+        examples=[15000],
+    )
     restaurant_id: str | None = None
     version: int | None = None
 
@@ -127,7 +142,10 @@ class Placed(BaseModel):
     eta_minutes: int
     order_id: UUID
     placed_at: datetime
-    total_paise: int
+    total_paise: int = Field(
+        description="Integer paise (rupees x 100). Rs 150 is 15000 paise.",
+        examples=[15000],
+    )
 
 
 class Status(BaseModel):
@@ -155,7 +173,7 @@ TOOLS = {
             search_restaurants,
             Search,
             Restaurants,
-            "Search by restaurant, cuisine or dish using query. Optional city defaults to your profile. Remote city search is for browsing only. Prices are in paise. Check eligible and reason before suggesting a restaurant.",
+            "Search by restaurant, cuisine or dish using query. Optional city defaults to your profile. Remote city search is for browsing only. Prices are in integer paise. For Rs 150 use max_price_paise=15000. Check eligible and reason before suggesting a restaurant.",
             True,
         ),
         Spec(
