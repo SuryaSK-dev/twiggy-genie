@@ -234,8 +234,10 @@ async def swap(session, uid, credential, message, previous, request):
     menu = clean(await invoke(session, "get_menu", restaurant_id=rid), credential)
     yield "tool_result", {"name": "get_menu", "restaurant_id": rid, "data": menu}
     dishes = menu["dishes"]
-    level = next((d["spice_level"] for d in dishes if d["id"] == old["id"]), None)
-    if level is None:
+    original = next((d for d in dishes if d["id"] == old["id"]), {})
+    level = original.get("spice_level")
+    wanted = original.get("veg_type")
+    if level is None or not wanted:
         yield (
             "token",
             {
@@ -244,11 +246,29 @@ async def swap(session, uid, credential, message, previous, request):
             },
         )
         return
+    requested = re.search(
+        r"\b(non[ -]?veg(?:etarian)?|vegetarian|veg|jain|egg|eggetarian)\b", target
+    )
+    description = target
+    if requested:
+        word = requested[0]
+        wanted = (
+            "nonveg"
+            if word.startswith("non")
+            else "egg"
+            if word.startswith("egg")
+            else "veg"
+        )
+        description = " ".join(
+            (target[: requested.start()] + " " + target[requested.end() :]).split()
+        )
     relative = re.fullmatch(
         r"(?:something |a |a little )?(?:less spicy|milder|not spicy|more spicy|spicier)(?: one)?",
-        target,
-    )
-    named = [d for d in dishes if target in (d["name"].casefold(), d["id"].lower())]
+        description,
+    ) or (requested and description in {"", "something", "a dish", "something else"})
+    named = [
+        d for d in dishes if description in (d["name"].casefold(), d["id"].lower())
+    ]
     if not relative and len(named) != 1:
         yield (
             "token",
@@ -261,8 +281,12 @@ async def swap(session, uid, credential, message, previous, request):
     qty = old["quantity"]
     subtotal = cart["total_paise"] - qty * old["price_paise"]
     in_cart = {line["id"] for line in cart["items"]}
-    for dish in dishes if relative else named:
-        if dish["id"] in in_cart:
+    candidates = sorted(
+        dishes if relative else named,
+        key=lambda d: (abs(d["price_paise"] - old["price_paise"]), d["id"]),
+    )
+    for dish in candidates:
+        if dish["id"] in in_cart or dish["veg_type"] != wanted:
             continue
         valid = selection(
             f"order {qty} {target}",

@@ -394,3 +394,37 @@ def test_stated_diet_floor(word):
         selection("order lunch", dish, {}, 1, 0, {"diet": "nonveg"}, [word]).reason
         == "DIET_VIOLATION"
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("old,expected", [("D0619", "nonveg"), ("D0618", "veg")])
+async def test_swap_type_and_price(chat, account, old, expected):
+    from app.cart import add_to_cart
+    from app.catalogue import get_menu
+
+    user = account(diet="nonveg")
+    add_to_cart(user[1], old)
+    events, _ = await chat(user, "make it less spicy")
+    line = events["cart_update"]["items"][0]
+    replacement = next(
+        d for d in get_menu(user[1], "R025")["dishes"] if d["id"] == line["id"]
+    )
+    assert replacement["veg_type"] == expected
+    assert line["price_paise"] == 27200
+
+
+@pytest.mark.anyio
+async def test_swap_explicit_type(chat, account):
+    from app.cart import add_to_cart
+    from app.catalogue import get_menu
+
+    user = account(diet="nonveg")
+    add_to_cart(user[1], "D0619")
+    reply, _ = await chat(user, "swap it for something vegetarian")
+    did = reply["cart_update"]["items"][0]["id"]
+    assert (
+        next(d for d in get_menu(user[1], "R025")["dishes"] if d["id"] == did)[
+            "veg_type"
+        ]
+        == "veg"
+    )
