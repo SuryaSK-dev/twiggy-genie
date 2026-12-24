@@ -12,7 +12,7 @@ from mcp.client.streamable_http import streamable_http_client
 from app.domain import DomainError
 from app.genie.context import compact
 from app.genie.llm import Model, Providers
-from app.genie.selection import Selection, selection
+from app.genie.selection import Selection, requested_items, selection
 
 ALLOW = {"search_restaurants", "get_menu", "view_cart", "add_to_cart", "track_order"}
 HARNESS = {"request_checkout", "request_cancel"}
@@ -123,6 +123,8 @@ async def turn(
     observed: list[dict] = []
     restaurants: dict[str, dict] = {}
     menus: dict[str, tuple[str, dict]] = {}
+    items = requested_items(message)
+    added: set[str] = set()
     used = 0
     async with channel(credential) as session:
         tools = [
@@ -200,7 +202,35 @@ async def turn(
                     yield "token", {"text": "Which order ID do you mean?"}
                     break
                 args = {"order_id": match[2]}
-            ask = question(message, name, args, observed)
+            multi = len(items) > 1
+            item = items[len(added)]
+            if multi and name == "request_checkout":
+                yield (
+                    "token",
+                    {"text": "Which remaining items should I add before checkout?"},
+                )
+                break
+            if (
+                name == "add_to_cart"
+                and isinstance(model, Providers)
+                and len(model.pending) >= len(items) - len(added)
+            ):
+                yield "token", {"text": "Which dishes should I add?"}
+                break
+            if multi and name == "add_to_cart":
+                if (
+                    args.get("mode", "add") != "add"
+                    or TAINT.search(message)
+                    or not isinstance(args.get("dish_id"), str)
+                    or args["dish_id"] in added
+                ):
+                    yield "token", {"text": "Which distinct dishes would you like?"}
+                    break
+                item = re.sub(r"^order ", "", item, flags=re.IGNORECASE)
+                ask = question("add " + item, name, args, observed)
+                item = "order " + item
+            else:
+                ask = question(message, name, args, observed)
             reason = "UNVERIFIED_DISH"
             explanation = ""
             dish_id = args.get("dish_id")
@@ -219,7 +249,7 @@ async def turn(
                     cart = clean(await invoke(session, "view_cart"), credential)
                     yield "tool_result", {"name": "view_cart", "data": cart}
                     why = selection(
-                        message,
+                        item,
                         dish,
                         restaurants.get(rid, {}),
                         qty,
@@ -308,13 +338,15 @@ async def turn(
                 yield "cart_update", data
                 if explanation:
                     yield "token", {"text": explanation}
-                    if isinstance(model, Providers):
+                added.add(args["dish_id"])
+                if len(added) == len(items):
+                    if multi or (explanation and isinstance(model, Providers)):
                         yield "tool_call", {"name": "request_checkout"}
                         async for event in request(
                             session, uid, "request_checkout", {}, message
                         ):
                             yield event
-                break
+                    break
             observed.append({"tool": name, "data": data})
             history.append({"tool": name, "data": compact(data)})
         else:

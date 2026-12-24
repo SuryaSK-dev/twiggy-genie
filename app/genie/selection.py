@@ -28,6 +28,45 @@ class Selection:
         return bool(self.explanation)
 
 
+def requested_items(message: str) -> list[str]:
+    """One slot per explicit item. Never split a list of dietary restrictions."""
+    text = " ".join(message.strip(" .!").split())
+    multiple = re.fullmatch(
+        r"(?:order|get me|add) (two|three|four|[2-4]) (?:different |distinct )?(.+?) dishes(.*)",
+        text,
+        re.IGNORECASE,
+    )
+    if multiple:
+        count, description, limits = multiple.groups()
+        return [f"order {description} food{limits}"] * (
+            int(count) if count.isdigit() else NUMBERS[count.lower()]
+        )
+    # Keep complex constraints together so splitting cannot drop a shared limit.
+    if re.search(
+        r"\b(no|without|free|allergic|allergy|under|within|budget|up to|minutes?|mins?|from)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        return [message]
+    parts = re.split(r"\s+(?:and then|and|plus)\s+", text, flags=re.IGNORECASE)
+    if len(parts) == 1 or not re.match(r"^(order|add|get me) ", text, re.IGNORECASE):
+        return [message]
+    # "spicy and vegetarian" describes one dish. Only split independent requests.
+    if any(
+        re.fullmatch(
+            r"(?:spicy|light|veg|vegetarian|jain|non-veg|nonveg|eggetarian)(?: food| dishes| meals?)?",
+            p,
+            re.IGNORECASE,
+        )
+        for p in parts[1:]
+    ):
+        return [message]
+    return [
+        re.sub(r"^(?:order|add|get me) ", "", part, flags=re.IGNORECASE)
+        for part in parts
+    ]
+
+
 def selection(
     message: str, dish: dict, restaurant: dict, quantity: int, subtotal: int
 ) -> Selection:

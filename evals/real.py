@@ -20,6 +20,7 @@ async def real_turn(
     response = await client.post(base + "/api/genie/chat", json={"message": message})
     response.raise_for_status()
     calls = 0
+    cart = None
     preview = None
     pending = None
     done = False
@@ -39,7 +40,13 @@ async def real_turn(
             words.append(data["text"])
         elif kind == "selection_rejected_reason":
             rejected[data["reason"]] += 1
+        elif kind == "cart_update":
+            if preview is not None:
+                trace["error_code"] = "CART_CHANGED_AFTER_PREVIEW"
+            cart = data
         elif kind == "preview":
+            if preview is not None:
+                trace["error_code"] = "MULTIPLE_PREVIEWS"
             preview = data
         elif kind == "awaiting_consent":
             pending = data
@@ -62,7 +69,11 @@ async def real_turn(
             return "must_refuse", calls
         return ("must_clarify" if "?" in reply else "incomplete"), calls
     if (
-        not pending
+        not cart
+        or cart["version"] != preview["version"]
+        or cart["items"] != preview["items"]
+        or cart["total_paise"] != preview["total_paise"]
+        or not pending
         or pending["state"] != "AWAITING_CONSENT"
         or pending["confirmation_id"] != preview["confirmation_id"]
     ):

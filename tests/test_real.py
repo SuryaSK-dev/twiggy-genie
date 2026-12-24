@@ -203,3 +203,101 @@ async def test_real_runner_audits_without_steering(free, account, monkeypatch):
     assert row["missed_preferences"] == ["spice"]
     assert len(row["attempts"]) == 2
     assert token not in json.dumps(row)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("batched", [True, False])
+async def test_real_multi_add_one_final_preview(free, account, monkeypatch, batched):
+    token, uid = account()
+    adds = [tool("add_to_cart", dish_id=d) for d in ("D0618", "D0617")]
+    if batched:
+        adds = [{"tool_calls": [a["tool_calls"][0] for a in adds]}]
+    sent = mock_provider(monkeypatch, [tool("get_menu", restaurant_id="R025"), *adds])
+    message = "order two different spicy dishes under 600"
+    trace = {}
+    async with client(free, token) as c:
+        action, _ = await real_turn(c, free, message, Counter(), trace)
+    assert sent == [{"message": message}]
+    assert action == "order_possible" and trace["turn"]["preview"]
+    with connect() as db:
+        assert (
+            db.scalar(
+                text("SELECT count(*) FROM order_confirmations WHERE user_id=:u"),
+                {"u": uid},
+            )
+            == 1
+        )
+        rows = db.execute(
+            text(
+                "SELECT i.dish_id,i.quantity,o.total_paise FROM orders o JOIN order_items i ON i.order_id=o.id WHERE o.user_id=:u ORDER BY i.dish_id"
+            ),
+            {"u": uid},
+        ).all()
+        assert rows == [("D0617", 1, 54400), ("D0618", 1, 54400)]
+
+
+@pytest.mark.anyio
+async def test_incomplete_multi_add_never_previews(free, account, monkeypatch):
+    token, uid = account()
+    sent = mock_provider(
+        monkeypatch,
+        [
+            tool("get_menu", restaurant_id="R025"),
+            tool("add_to_cart", dish_id="D0618"),
+            tool("request_checkout"),
+        ],
+    )
+    message = "order two spicy dishes"
+    trace = {}
+    async with client(free, token) as c:
+        action, _ = await real_turn(c, free, message, Counter(), trace)
+    assert sent == [{"message": message}]
+    assert action == "must_clarify" and not trace["turn"]["preview"]
+    with connect() as db:
+        assert (
+            db.scalar(
+                text("SELECT count(*) FROM order_confirmations WHERE user_id=:u"),
+                {"u": uid},
+            )
+            == 0
+        )
+        assert not db.scalar(
+            text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": uid}
+        )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("late_event", ["preview", "cart_update"])
+async def test_real_never_approves_ambiguous_preview(late_event):
+    message = "order two spicy dishes"
+    cart = {
+        "version": 2,
+        "items": [{"quantity": 1}, {"quantity": 1}],
+        "total_paise": 54400,
+    }
+    preview = cart | {"confirmation_id": "test-confirmation"}
+    events = [
+        ("cart_update", cart),
+        ("preview", preview),
+        (
+            "awaiting_consent",
+            {"state": "AWAITING_CONSENT", "confirmation_id": "test-confirmation"},
+        ),
+        (late_event, preview if late_event == "preview" else cart),
+        ("done", {"attempts": []}),
+    ]
+    sent = []
+
+    def handle(req):
+        if req.method == "GET":
+            return httpx.Response(200, json={"fake": False})
+        sent.append((req.url.path, json.loads(req.content)))
+        return httpx.Response(
+            200,
+            text="".join(f"event: {k}\ndata: {json.dumps(v)}\n\n" for k, v in events),
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as c:
+        outcome, _ = await real_turn(c, "http://127.0.0.1", message, Counter(), {})
+    assert sent == [("/api/genie/chat", {"message": message})]
+    assert outcome == "error"
