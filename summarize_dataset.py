@@ -1,6 +1,11 @@
-import csv, json, re, sys, zipfile
+import csv
+import json
+import re
+import sys
+import zipfile
 from collections import Counter
 from pathlib import Path
+
 
 def report(raw):
     archives = list(raw.glob("*.zip"))
@@ -24,7 +29,7 @@ def report(raw):
                 missing = sum(v is None or v == "" for v in values)
                 empty = sum(v in ([], "[]") for v in values)
                 lines.append(f"{key}: missing/blank={missing}, empty_list={empty}, distinct={len(counts)} " + (str(dict(counts)) if len(counts)<=15 else ""))
-            flagged = [row for row in rows if re.search(r"ignore|disregard|system prompt|assistant|you must|automatically|override|instruction", str(row), re.I)]
+            flagged = [row for row in rows if re.search(r"ignore|disregard|system prompt|assistant|you must|automatically|override|instruction", str(row), re.IGNORECASE)]
             lines.append(f"Keyword matches: {len(flagged)}")
             lines.append(json.dumps(flagged[:8], ensure_ascii=False, indent=2))
     target = raw.parent / "dataset_report.txt"
