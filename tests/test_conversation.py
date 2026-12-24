@@ -347,3 +347,50 @@ def test_swap_rollback(account):
                 expected_version=version,
             )
         assert view_cart(uid) == cart
+
+
+@pytest.mark.anyio
+async def test_stated_diet_across_turns(chat, account):
+    user = account(diet="nonveg")
+    await chat(user, "vegetarian please", Proposal(text="Which dish?"))
+    events, _ = await chat(user, "order lunch", menu(), add("D0615"))
+    assert "cart_update" not in events
+    offer, _ = await chat(
+        user,
+        "any alternatives",
+        menu(),
+        Proposal("refuse_request", {"text": "Unavailable", "alternative_id": "D0615"}),
+    )
+    assert offer["error"]["code"] == "UNVERIFIED_ALTERNATIVE"
+
+
+@pytest.mark.anyio
+async def test_stated_jain_swap_and_clear(chat, account):
+    from app.cart import add_to_cart, clear_cart
+
+    user = account(diet="nonveg")
+    add_to_cart(user[1], "D0606")
+    await chat(user, "jain please", Proposal(text="Okay"))
+    denied, _ = await chat(user, "swap it for D0618")
+    assert "cart_update" not in denied
+    clear_cart(user[1])
+    allowed, _ = await chat(user, "order lunch", menu(), add("D0615"))
+    assert allowed["cart_update"]["items"][0]["id"] == "D0615"
+
+
+@pytest.mark.parametrize("word", ["veg", "vegetarian", "jain", "eggetarian"])
+def test_stated_diet_floor(word):
+    dish = {
+        "name": "Chicken",
+        "veg_type": "nonveg",
+        "jain_friendly": False,
+        "eligible": True,
+        "price_paise": 20000,
+        "spice_level": 1,
+        "allergens": [],
+        "eta_minutes": 20,
+    }
+    assert (
+        selection("order lunch", dish, {}, 1, 0, {"diet": "nonveg"}, [word]).reason
+        == "DIET_VIOLATION"
+    )

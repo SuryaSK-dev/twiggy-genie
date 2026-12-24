@@ -90,7 +90,14 @@ def floor(messages: list[str]) -> Constraints:
     times: list[int] = []
     avoid: set[str] = set()
     low, high = 0, None
+    diets = ["nonveg"]
     for original in messages:
+        # Nested sets of permitted foods. A weaker later proposal cannot lift a diet.
+        for kind in re.findall(
+            r"\b(?:non[ -]?veg(?:etarian)?|jain|vegetarian|veg|eggetarian)\b",
+            original.casefold(),
+        ):
+            diets.append(diet(kind))
         for match in re.finditer(
             r"\b(not spicy|non[- ]spicy|no spice|less spicy|milder|mild|more spicy|spicier|spicy|spice(?: level)? [0-5])\b",
             original.casefold(),
@@ -139,6 +146,7 @@ def floor(messages: list[str]) -> Constraints:
             if any(w in text for w in ("no ", "without", "avoid", "allerg")):
                 avoid.add(allergen(term))
     return Constraints(
+        diet=min(diets, key=("jain", "veg", "eggetarian", "nonveg").index),
         max_total_paise=caps[-1] if caps else None,
         min_spice_level=low,
         max_spice_level=high,
@@ -205,14 +213,11 @@ def selection(
         if v is not None
     )
     avoid = sorted(set(bounds.allergens + spec.allergens))
-    kind = re.search(
-        r"\b(non[ -]?veg(?:etarian)?|jain|vegetarian|veg|eggetarian)\b", text
-    )
     if any(not a.strip(" _-") for a in avoid):
         return Selection(reason="UNVERIFIABLE_ALLERGEN")
     try:
         restrictions = [
-            diet(kind[1]) if kind else "nonveg",
+            bounds.diet,
             diet(spec.diet or "nonveg"),
         ]
     except ValueError:

@@ -158,6 +158,8 @@ async def turn(
     retained = previous[-1].get("limits", "") if previous else ""
     bounds = floor([retained, message])
     limits = ["allergic to " + a for a in allergies]
+    if bounds.diet != "nonveg":
+        limits.append(bounds.diet)
     if bounds.max_total_paise is not None:
         limits.append(f"budget {bounds.max_total_paise // 100}")
     if bounds.max_eta_minutes is not None:
@@ -678,7 +680,8 @@ async def _turn(
                 and args.get("quantity", 1) != 0
             )
             limited = bool(
-                bounds.min_spice_level
+                bounds.diet != "nonveg"
+                or bounds.min_spice_level
                 or bounds.max_spice_level is not None
                 or bounds.allergens
                 or bounds.max_total_paise is not None
