@@ -132,8 +132,9 @@ export function api(token: string, expired: () => void) {
   async function chat(
     message: string,
     emit: (kind: string, data: unknown) => void,
+    review_id: string | null,
   ) {
-    const response = await request("/api/genie/chat", "POST", { message });
+    const response = await request("/api/genie/chat", "POST", { message, review_id });
     const reader = response.body
       ?.pipeThrough(new TextDecoderStream())
       .getReader();

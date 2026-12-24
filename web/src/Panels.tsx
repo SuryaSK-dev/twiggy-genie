@@ -174,6 +174,7 @@ export function Approval({
           </>
         )
       )}
+      <p>{high ? "Or send the exact rupee total in chat." : "You can also type yes or no in chat."}</p>
       <div className="timer">
         <Timer size={16} />
         {secs

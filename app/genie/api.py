@@ -28,6 +28,7 @@ class Body(BaseModel):
 
 
 class Message(Body):
+    review_id: UUID | None = None
     message: str = Field(min_length=1, max_length=1200)
 
 
@@ -89,6 +90,43 @@ async def chat(uid: Account, body: Message, request: Request):
         llm.diagnostic.set(None)
         llm.step_name.set("start_chat")
         try:
+            decision = await checkout.typed_reply(
+                uid,
+                credential,
+                body.message,
+                body.review_id if "review_id" in body.model_fields_set else ...,
+            )
+            if decision is not None:
+                state = decision.get("state")
+                if state == "HIGH_VALUE_AWAITING_AMOUNT":
+                    total = decision["total_paise"]
+                    reply = f"Please type the exact total of Rs {total // 100}.{total % 100:02d} to confirm."
+                    await queue.put(("awaiting_consent", decision))
+                elif state == "NEED_DECISION":
+                    reply = "Please review the pending action and reply yes or no."
+                else:
+                    await queue.put(("review_closed", {}))
+                    if state == "PLACED" or decision.get("status") == "CANCELLED":
+                        reply = (
+                            "Order placed." if state == "PLACED" else "Order cancelled."
+                        )
+                        await queue.put(
+                            (
+                                "order_update",
+                                {
+                                    "order_id": decision["order_id"],
+                                    "status": decision.get("status", "PLACED"),
+                                },
+                            )
+                        )
+                    else:
+                        reply = (
+                            "Declined. Nothing was changed."
+                            if state == "DECLINED"
+                            else "No matching active review. Please request a fresh review."
+                        )
+                await queue.put(("token", {"text": reply}))
+                return
             if isinstance(model, llm.Providers):
                 model.require_key()
             prefs = await run_in_threadpool(remember, uid, body.message)
@@ -99,6 +137,12 @@ async def chat(uid: Account, body: Message, request: Request):
                 if kind == "usage":
                     await run_in_threadpool(record, uid, data["tokens"])
                 else:
+                    if (
+                        kind == "outcome"
+                        and data.get("action") == "refuse_with_alternative"
+                    ):
+                        await checkout.read(uid, "reset")
+                        await queue.put(("review_closed", {}))
                     if kind == "preview":
                         data["items"] = clean(data["items"], credential)
                     if kind == "token":

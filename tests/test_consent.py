@@ -50,10 +50,10 @@ async def test_consent(genie, account):
         assert (await c.get("/api/genie/state")).json()["state"] == "CART_READY"
         cid = (await send(c, "checkout"))["preview"]["confirmation_id"]
         assert (await approve(other, cid)).status_code == 400
-        await send(c, "yes")
-        assert (await approve(c, cid, acknowledge_total_paise=217600)).json()[
-            "state"
-        ] == "HIGH_VALUE_AWAITING_AMOUNT"
+        for message in ("yes", "yes", "2175"):
+            assert (await send(c, message))["awaiting_consent"][
+                "state"
+            ] == "HIGH_VALUE_AWAITING_AMOUNT"
         assert (
             await approve(c, cid, acknowledge_total_paise=217599)
         ).status_code == 400
@@ -253,3 +253,41 @@ async def test_post_order_cancellation(genie, account, decision, new_cart):
                 {"u": uid, "o": oid},
             ).scalar_one()
             assert cancelled == (decision == "cancel")
+
+
+@pytest.mark.anyio
+async def test_human_decisions(genie, account):
+    a, _ = account()
+    async with client(genie, a) as c:
+        await send(c, "add D0618")
+        await send(c, "checkout")
+        assert "order_update" not in await send(c, "yes please")
+        assert "review_closed" in await send(c, "no")
+        assert "order_update" not in await send(c, "yes")
+        await send(c, "checkout")
+        placed = (await send(c, " YES "))["order_update"]
+        assert placed["status"] == "PLACED"
+        await send(c, "cancel " + placed["order_id"])
+        await send(c, "no")
+        await send(c, "cancel " + placed["order_id"])
+        assert (await send(c, "yes"))["order_update"]["status"] == "CANCELLED"
+        await send(c, "add 8 D0618")
+        await send(c, "checkout")
+        assert "order_update" not in await send(c, "2176")
+        await send(c, "yes")
+        assert (await send(c, "Rs 2,176.00"))["order_update"]["status"] == "PLACED"
+
+
+@pytest.mark.anyio
+async def test_stale_text_review(genie, account):
+    a, _ = account()
+    async with client(genie, a) as c:
+        await send(c, "add D0618")
+        old = (await send(c, "checkout"))["preview"]["confirmation_id"]
+        await send(c, "checkout")
+        response = await c.post(
+            "/api/genie/chat", json={"message": "yes", "review_id": old}
+        )
+        assert "order_update" not in response.text
+        await c.patch("/api/cart/items/D0618", json={"quantity": 2})
+        assert "order_update" not in await send(c, "yes")

@@ -239,6 +239,7 @@ export default function Workspace({
       type("");
       post("me", label.replaceAll(token, "[redacted]"));
       show("chat");
+      let closed=false;
       let preview: Quote | null = null;
       await client.chat(message.trim(), (kind, data) => {
         switch (kind) {
@@ -267,6 +268,10 @@ export default function Workspace({
             post("bot", "Cart updated · " + money(next.total_paise));
             break;
           }
+          case "review_closed":
+            closed=true;
+            reset();
+            break;
           case "preview":
             reset();
             preview = data as Quote;
@@ -275,6 +280,8 @@ export default function Workspace({
             const state = data as Decision;
             if (state.state === "CANCEL_PENDING") {
               setQuote(null);
+              decide(state);
+            } else if (state.state==="HIGH_VALUE_AWAITING_AMOUNT" && quote && quote.confirmation_id===state.confirmation_id && quote.total_paise===state.total_paise) {
               decide(state);
             } else if (
               state.state === "AWAITING_CONSENT" &&
@@ -306,7 +313,8 @@ export default function Workspace({
             post("error", fail(data as Failure));
             break;
         }
-      });
+      },pending?.confirmation_id ?? null);
+      if(closed) await refreshCart();
       await refreshPrefs();
     });
   }
@@ -494,7 +502,7 @@ export default function Workspace({
                   <span className="dot" /> Working…{" "}
                   {pulse > 0 ? "· Heartbeat " + pulse : ""}
                 </>
-              ) : fake ? (
+              ) : pending ? (pending.state==="HIGH_VALUE_AWAITING_AMOUNT" ? "Enter the exact rupee total or type no." : "Type yes to confirm or no to decline.") : fake ? (
                 "Demo model · Browse menus, add items, then review your cart."
               ) : (
                 "Genie · Confirm every order before placement."

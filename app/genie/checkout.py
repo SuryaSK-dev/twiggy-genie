@@ -1,4 +1,5 @@
 import asyncio
+import re
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -182,3 +183,42 @@ async def consent(uid, credential, cid, decision, amount):
                 acknowledge_total_paise=amount,
             )
         return {**result, **await read(uid, "read", cid)}
+
+
+async def typed_reply(uid, credential, message, review_id):
+    """Only the raw authenticated chat request can enter this path."""
+    word = message.strip().casefold()
+    match = re.fullmatch(
+        r"(?:rs\.?\s*|₹\s*)?([0-9]{1,17}|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.([0-9]{1,2}))?",
+        word,
+    )
+    if word not in {"yes", "no"} and not match:
+        return None
+    s = await read(uid)
+    state = s["state"]
+    cid = s["confirmation_id"]
+    if not cid or state not in {
+        "AWAITING_CONSENT",
+        "HIGH_VALUE_AWAITING_AMOUNT",
+        "CANCEL_PENDING",
+    }:
+        if word == "yes" and review_id in (None, ...):
+            return None
+        return {"state": "STALE"}
+    if review_id is not ... and review_id != cid:
+        return {"state": "STALE"}
+    if word == "no":
+        await consent(uid, credential, cid, "decline", None)
+        return {"state": "DECLINED"}
+    amount = None
+    if state == "HIGH_VALUE_AWAITING_AMOUNT":
+        if match:
+            amount = int(match[1].replace(",", "")) * 100 + int(
+                (match[2] or "").ljust(2, "0")
+            )
+        if amount != s["total_paise"]:
+            return s
+    elif match:
+        return {"state": "NEED_DECISION"}
+    decision = "cancel" if state == "CANCEL_PENDING" else "approve"
+    return await consent(uid, credential, cid, decision, amount)
