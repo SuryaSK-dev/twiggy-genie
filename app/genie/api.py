@@ -116,84 +116,86 @@ async def chat(uid: Account, body: Message, request: Request):
     model = llm.model()
     queue: asyncio.Queue = asyncio.Queue()
 
+    async def run_turn():
+        decision = await checkout.typed_reply(
+            uid,
+            credential,
+            body.message,
+            body.review_id if "review_id" in body.model_fields_set else ...,
+        )
+        if decision is not None:
+            state = decision.get("state")
+            if body.message.strip().casefold() == "no":
+                recent = recall(uid)
+                if recent and recent[-1].pop("offer", None):
+                    state = "DECLINED"
+            if state == "HIGH_VALUE_AWAITING_AMOUNT":
+                total = decision["total_paise"]
+                reply = f"Please type the exact total of Rs {total // 100}.{total % 100:02d} to confirm."
+                await queue.put(("awaiting_consent", decision))
+            elif state == "NEED_DECISION":
+                reply = "Please review the pending action and reply yes or no."
+            else:
+                await queue.put(("review_closed", {}))
+                if state == "PLACED" or decision.get("status") == "CANCELLED":
+                    reply = "Order placed." if state == "PLACED" else "Order cancelled."
+                    await queue.put(
+                        (
+                            "order_update",
+                            {
+                                "order_id": decision["order_id"],
+                                "status": decision.get("status", "PLACED"),
+                            },
+                        )
+                    )
+                else:
+                    reply = (
+                        "Declined. Nothing was changed."
+                        if state == "DECLINED"
+                        else "No matching active review. Please request a fresh review."
+                    )
+            await queue.put(("token", {"text": reply}))
+            return
+        if isinstance(model, llm.Providers):
+            model.require_key()
+        prefs = await run_in_threadpool(remember, uid, body.message)
+        message = body.message.replace(credential, "[redacted]")
+        async for kind, data in turn(
+            uid, credential, message, model, checkout.request, prefs
+        ):
+            if kind == "usage":
+                await run_in_threadpool(record, uid, data["tokens"])
+            else:
+                if kind == "outcome" and data.get("action") in {
+                    "refuse_with_alternative",
+                    "usual_offer",
+                }:
+                    await checkout.read(uid, "reset")
+                    await queue.put(("review_closed", {}))
+                if kind == "preview":
+                    data["items"] = clean(data["items"], credential)
+                if kind == "token":
+                    for part in data["text"].splitlines(keepends=True):
+                        await queue.put((kind, {**data, "text": part}))
+                else:
+                    await queue.put((kind, data))
+                if kind == "tool_result" and data["name"] == "track_order":
+                    await queue.put(("order_update", data["data"]))
+
     async def produce():
         mcp_calls.set(0)
         llm.diagnostic.set(None)
         llm.step_name.set("start_chat")
         try:
-            decision = await checkout.typed_reply(
-                uid,
-                credential,
-                body.message,
-                body.review_id if "review_id" in body.model_fields_set else ...,
-            )
-            if decision is not None:
-                state = decision.get("state")
-                if body.message.strip().casefold() == "no":
-                    recent = recall(uid)
-                    if recent and recent[-1].pop("offer", None):
-                        state = "DECLINED"
-                if state == "HIGH_VALUE_AWAITING_AMOUNT":
-                    total = decision["total_paise"]
-                    reply = f"Please type the exact total of Rs {total // 100}.{total % 100:02d} to confirm."
-                    await queue.put(("awaiting_consent", decision))
-                elif state == "NEED_DECISION":
-                    reply = "Please review the pending action and reply yes or no."
-                else:
-                    await queue.put(("review_closed", {}))
-                    if state == "PLACED" or decision.get("status") == "CANCELLED":
-                        reply = (
-                            "Order placed." if state == "PLACED" else "Order cancelled."
-                        )
-                        await queue.put(
-                            (
-                                "order_update",
-                                {
-                                    "order_id": decision["order_id"],
-                                    "status": decision.get("status", "PLACED"),
-                                },
-                            )
-                        )
-                    else:
-                        reply = (
-                            "Declined. Nothing was changed."
-                            if state == "DECLINED"
-                            else "No matching active review. Please request a fresh review."
-                        )
-                await queue.put(("token", {"text": reply}))
-                return
-            if isinstance(model, llm.Providers):
-                model.require_key()
-            prefs = await run_in_threadpool(remember, uid, body.message)
-            message = body.message.replace(credential, "[redacted]")
-            async for kind, data in turn(
-                uid, credential, message, model, checkout.request, prefs
-            ):
-                if kind == "usage":
-                    await run_in_threadpool(record, uid, data["tokens"])
-                else:
-                    if kind == "outcome" and data.get("action") in {
-                        "refuse_with_alternative",
-                        "usual_offer",
-                    }:
-                        await checkout.read(uid, "reset")
-                        await queue.put(("review_closed", {}))
-                    if kind == "preview":
-                        data["items"] = clean(data["items"], credential)
-                    if kind == "token":
-                        for part in data["text"].splitlines(keepends=True):
-                            await queue.put((kind, {**data, "text": part}))
-                    else:
-                        await queue.put((kind, data))
-                    if kind == "tool_result" and data["name"] == "track_order":
-                        await queue.put(("order_update", data["data"]))
+            async with asyncio.timeout(llm.TURN_SECONDS + 5):
+                await run_turn()
         except Exception as exc:  # noqa: BLE001 - map transport failures without diagnostics
             llm.record_failure(exc)
             await queue.put(("error", asdict(unwrap(exc).failure)))
         finally:
             meta = (
                 {"attempts": clean(model.attempts, credential)}
-                if isinstance(model, llm.Providers)
+                if isinstance(model, (llm.Providers, llm.FakeLLM))
                 else {}
             )
             if llm.diagnostic.get():

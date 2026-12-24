@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import time
+from asyncio import timeout
 from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -80,13 +81,23 @@ class ProviderPacer:
         self.groq = Rate(10, 10)
         self.daily: deque[float] = deque()
         self.next_at = 0.0
+        self.cooldown: dict[bool, float] = {}
         self.lock = asyncio.Lock()
 
     def defer(self, seconds: float) -> None:
         self.next_at = max(self.next_at, time.monotonic() + seconds)
 
+    def retry(self, groq: bool, delay: float) -> None:
+        # A long Retry-After must not block the other provider.
+        if delay > 12:
+            self.cooldown[groq] = time.monotonic() + delay
+        else:
+            self.defer(delay)
+
     async def take(self, user: str, groq: bool) -> None:
         async with self.lock:
+            if self.cooldown.get(groq, 0) > time.monotonic():
+                raise Limited
             while (wait := self.next_at - time.monotonic()) > 0:
                 await asyncio.sleep(wait)
             now = time.monotonic()
@@ -134,10 +145,20 @@ class FakeLLM:
     def __init__(self, *steps: Proposal):
         self.steps = deque(steps)
         self.contexts: list[str] = []
+        self.attempts: list[dict] = []
 
     async def propose(
         self, user: str, message: str, tools: list[dict], history: list[dict]
     ) -> Proposal:
+        self.attempts.append(
+            {
+                "provider": "fake",
+                "round": len(self.attempts) + 1,
+                "status": "answered",
+                "outcome": "ok",
+                "fallback": False,
+            }
+        )
         self.contexts.append(json.dumps([message, tools, history]))
         if self.steps:
             return self.steps.popleft()
@@ -183,11 +204,16 @@ class FakeLLM:
         return Proposal(text="Review the available options. Which dish would you like?")
 
 
+TURN_SECONDS = 90
+REQUEST_SECONDS = 12
+
+
 class Providers:
     def __init__(self) -> None:
         self.attempts: list[dict] = []
         self.pending: deque[Proposal] = deque()
         self.round = 0
+        self.deadline = time.monotonic() + TURN_SECONDS
 
     def require_key(self) -> None:
         if not any(
@@ -232,29 +258,57 @@ class Providers:
                 },
             ],
         }
-        async with httpx.AsyncClient(timeout=12) as client:
+        async with httpx.AsyncClient(timeout=REQUEST_SECONDS) as client:
             for url, model, key in endpoints:
                 secret = os.getenv(key, "").strip()
                 if not secret:
                     continue
                 for attempt in range(3):
-                    await pacer.take(user, key == "GROQ_API_KEY")
+                    groq = key == "GROQ_API_KEY"
+                    reserve = (
+                        REQUEST_SECONDS
+                        if not groq and os.getenv("GROQ_API_KEY", "").strip()
+                        else 0
+                    )
+                    cutoff = self.deadline - reserve
+                    if time.monotonic() >= cutoff:
+                        if reserve:
+                            break
+                        raise TimeoutError
+                    try:
+                        async with timeout(cutoff - time.monotonic()):
+                            await pacer.take(user, groq)
+                    except (Limited, TimeoutError):
+                        if reserve:
+                            break
+                        raise
                     entry = {
                         "round": self.round,
                         "provider": "groq" if key == "GROQ_API_KEY" else "gemini",
                         "model": model,
                         "status": "transport_error",
+                        "outcome": "transport_error",
+                        "fallback": groq
+                        and any(
+                            a["provider"] == "gemini" and a["round"] == self.round
+                            for a in self.attempts
+                        ),
                     }
                     self.attempts.append(entry)
                     try:
-                        r = await client.post(
-                            url,
-                            json={**body, "model": model},
-                            headers={"Authorization": "Bearer " + secret},
-                        )
+                        async with timeout(
+                            min(REQUEST_SECONDS, cutoff - time.monotonic())
+                        ):
+                            r = await client.post(
+                                url,
+                                json={**body, "model": model},
+                                headers={"Authorization": "Bearer " + secret},
+                            )
+                        entry["outcome"] = "http_status"
                         entry["status"] = str(r.status_code)
                         if r.is_success:
                             entry["status"] = "answered"
+                            entry["outcome"] = "ok"
                             step_name.set("decode_answer")
                             try:
                                 data = r.json()
@@ -330,9 +384,11 @@ class Providers:
                                     {"text": "Which dish or action did you mean?"},
                                 )
                         if r.status_code == 429:
-                            pacer.defer(retry_after(r.headers.get("Retry-After")))
+                            pacer.retry(groq, retry_after(r.headers.get("Retry-After")))
                         if r.status_code != 429 and r.status_code < 500:
                             break
+                    except (httpx.TimeoutException, TimeoutError):
+                        entry.update(status="timeout", outcome="timeout")
                     except httpx.TransportError:
                         pass
                     if attempt < 2:

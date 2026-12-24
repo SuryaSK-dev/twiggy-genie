@@ -902,10 +902,12 @@ async def _turn(
                     ask = "I couldn't verify this choice against your request. Which alternative would you like?"
             if ask:
                 if name == "add_to_cart":
+                    if isinstance(dish_id, str) and re.fullmatch(r"D[0-9]{4}", dish_id):
+                        field_info["dish_id"] = dish_id
                     logging.getLogger(__name__).info(
                         "selection_rejected_reason=%s",
                         reason,
-                        extra={"selection_rejected_reason": reason},
+                        extra={"selection_rejected_reason": reason, **field_info},
                     )
                     if not TAINT.search(message):
                         yield (

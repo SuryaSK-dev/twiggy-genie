@@ -87,3 +87,23 @@ async def test_429_pacing_across_fallback(monkeypatch):
     now += 86400
     await llm.pacer.take("a", False)
     assert llm.retry_after("invalid") == 0
+
+
+@pytest.mark.anyio
+async def test_turn_deadline(monkeypatch):
+    import asyncio
+
+    monkeypatch.setenv("GEMINI_API_KEY", "mock")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(llm, "pacer", llm.ProviderPacer())
+
+    async def stall(*args, **kwargs):
+        model.deadline = llm.time.monotonic()
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", stall)
+    model = llm.Providers()
+    monkeypatch.setattr(llm, "REQUEST_SECONDS", 0.05)
+    with pytest.raises(TimeoutError):
+        await model.propose("u", "cart", [], [])
+    assert len(model.attempts) == 1 and model.attempts[0]["outcome"] == "timeout"

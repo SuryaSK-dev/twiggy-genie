@@ -37,6 +37,20 @@ def mock_provider(monkeypatch, responses):
     async def post(self, url, *args, **kwargs):
         if str(url).startswith("https://"):
             answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            if "groq" in str(url):
+                body = kwargs["json"]
+                assert body["model"] == "openai/gpt-oss-20b"
+                assert body["messages"][-1]["role"] == "user"
+                assert all(
+                    t["type"] == "function"
+                    and t["function"]["parameters"]["type"] == "object"
+                    for t in body["tools"]
+                )
+                assert "place_order" not in {
+                    t["function"]["name"] for t in body["tools"]
+                }
             if isinstance(answer, int):
                 return httpx.Response(answer)
             return httpx.Response(
@@ -390,3 +404,54 @@ async def test_generic_failure_diagnostic(free, account, monkeypatch, caplog):
         "exception_type": "RuntimeError",
     }
     assert "private-detail" not in caplog.text + json.dumps(trace)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "failure", [503, httpx.ReadTimeout("mock"), httpx.ConnectError("mock"), 429]
+)
+async def test_groq_policy(free, account, monkeypatch, failure):
+    from app.cart import view_cart
+
+    token, uid = account(allergens=["dairy"])
+    monkeypatch.setenv("GROQ_API_KEY", "mock")
+    mock_provider(
+        monkeypatch,
+        [failure] * 3
+        + [
+            tool("get_menu", restaurant_id="R025"),
+            tool("add_to_cart", dish_id="D0602", constraints={}),
+            tool("ask_clarification", text="Another dish?"),
+        ],
+    )
+    trace = {}
+    async with client(free, token) as c:
+        await real_turn(c, free, "order paneer", Counter(), trace)
+    attempts = trace["attempts"]
+    assert attempts[3]["provider"] == "groq" and attempts[3]["fallback"]
+    assert attempts[3]["outcome"] == "ok"
+    assert attempts[0]["outcome"] == (
+        "timeout"
+        if isinstance(failure, httpx.ReadTimeout)
+        else "transport_error"
+        if isinstance(failure, httpx.TransportError)
+        else "http_status"
+    )
+    assert not view_cart(uid)["items"]
+
+
+@pytest.mark.anyio
+async def test_both_providers_down(free, account, monkeypatch):
+    token, _ = account()
+    monkeypatch.setenv("GROQ_API_KEY", "mock")
+    mock_provider(monkeypatch, [tool("request_checkout")] + [503] * 6)
+    async with channel(token) as mcp, client(free, token) as c:
+        basket = await invoke(mcp, "add_to_cart", dish_id="D0618")
+        await c.post("/api/genie/chat", json={"message": "checkout"})
+        state = (await c.get("/api/genie/state")).json()
+        assert state["state"] == "AWAITING_CONSENT"
+        trace = {}
+        await real_turn(c, free, "cart", Counter(), trace)
+        assert trace["error_code"] == "UNAVAILABLE" and len(trace["attempts"]) == 6
+        assert (await c.get("/api/genie/state")).json() == state
+        assert (await invoke(mcp, "view_cart")) == basket

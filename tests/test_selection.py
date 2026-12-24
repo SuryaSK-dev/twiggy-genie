@@ -163,7 +163,10 @@ async def test_rejected_selection(host, account, monkeypatch, caplog):
                 [],
             )
         ]
-    assert dict(events)["selection_rejected_reason"] == {"reason": "MAX_ETA"}
+    assert dict(events)["selection_rejected_reason"] == {
+        "reason": "MAX_ETA",
+        "dish_id": "D0618",
+    }
     assert "selection_rejected_reason=MAX_ETA" in caplog.text
     assert "cart_update" not in dict(events)
     assert len(dict(events[0:2])["tool_result"]["data"]["dishes"]) == 25
