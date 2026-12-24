@@ -32,6 +32,7 @@ from app.genie.selection import (
     requested_items,
     selection,
 )
+from app.policy import check
 
 ALLOW = {"search_restaurants", "get_menu", "view_cart", "add_to_cart", "track_order"}
 HARNESS = {"request_checkout", "request_cancel"}
@@ -514,6 +515,14 @@ async def _turn(
                     ),
                 ]
             )
+        # Retry only inside the latest search. Do not substitute a pinned restaurant.
+        searched = False
+        candidates: list[str] = []
+        seen_menus: set[str] = set()
+        retries = 0
+        recovering = False
+        filters: dict = {}
+        pinned = bool(forced) or bool(re.search(r"\bfrom\s+", normalized))
         broadened = False
         for iteration in range(8):
             automatic = bool(forced)
@@ -867,6 +876,32 @@ async def _turn(
                     "token",
                     {"text": "Suspicious restaurant instructions were ignored."},
                 )
+            if name == "get_menu":
+                seen_menus.add(args["restaurant_id"])
+                # MCP covers the profile. Overlay the user's current food and search limits.
+                for d in data["dishes"]:
+                    if not d["eligible"]:
+                        continue
+                    price = d["price_paise"]
+                    limit = min(
+                        v
+                        for v in (
+                            bounds.max_total_paise,
+                            filters.get("max_price_paise"),
+                            price,
+                        )
+                        if v is not None
+                    )
+                    issue = check(bounds.diet, bounds.allergens, d, True, price, limit)
+                    if issue:
+                        d.update(eligible=False, reason=issue.code)
+                    elif filters.get("veg") and d["veg_type"] != "veg":
+                        d.update(eligible=False, reason="DIET_VIOLATION")
+                    elif any(
+                        v is not None and d["eta_minutes"] > v
+                        for v in (bounds.max_eta_minutes, filters.get("max_eta"))
+                    ):
+                        d.update(eligible=False, reason="MAX_ETA")
             result = {"name": name, "data": data}
             if name == "get_menu":
                 result["restaurant_id"] = clean(args["restaurant_id"], credential)
@@ -875,6 +910,11 @@ async def _turn(
                 break
             if name == "search_restaurants":
                 rows = data["restaurants"]
+                searched = True
+                filters = args
+                candidates = [r["id"] for r in rows if r["eligible"]]
+                if any(r["name"].casefold() in normalized for r in rows):
+                    pinned = True
                 eligible = sum(bool(r["eligible"]) for r in rows)
                 yield (
                     "search_trace",
@@ -977,7 +1017,27 @@ async def _turn(
                         },
                     )
                     break
-            if name == "get_menu" and not any(d["eligible"] for d in data["dishes"]):
+            if name == "get_menu":
+                menus.update(
+                    {d["id"]: (args["restaurant_id"], d) for d in data["dishes"]}
+                )
+            blocked_menu = name == "get_menu" and not any(
+                d["eligible"] for d in data["dishes"]
+            )
+            if blocked_menu or (recovering and name == "search_restaurants"):
+                if not pinned and retries < 2 and iteration < 6:
+                    recovering = True
+                    history.append({"tool": name, "data": compact(data)})
+                    if not searched:
+                        forced.append(Proposal("search_restaurants"))
+                        continue
+                    next_id = next(
+                        (rid for rid in candidates if rid not in seen_menus), None
+                    )
+                    if next_id:
+                        retries += 1
+                        forced.append(Proposal("get_menu", {"restaurant_id": next_id}))
+                        continue
                 yield (
                     "token",
                     {
@@ -987,12 +1047,10 @@ async def _turn(
                     },
                 )
                 break
-            if name == "get_menu":
-                menus.update(
-                    {d["id"]: (args["restaurant_id"], d) for d in data["dishes"]}
-                )
-            if automatic and name == "get_menu" and not forced:
+            if automatic and name == "get_menu" and not forced and not recovering:
                 break
+            if name == "get_menu":
+                recovering = False
             if name == "add_to_cart":
                 yield "cart_update", data
                 if explanation:

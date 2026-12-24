@@ -155,7 +155,9 @@ async def test_rejected_selection(host, account, monkeypatch, caplog):
             async for e in turn(
                 uid,
                 credential,
-                "order something spicy within 10 minutes",
+                # Keep at least one 22-minute dish eligible so the model can
+                # propose D0618 (27 minutes) and exercise the rejection path.
+                "order something spicy within 23 minutes",
                 fake,
                 request,
                 [],

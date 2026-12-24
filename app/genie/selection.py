@@ -171,9 +171,10 @@ def selection(
         return Selection(reason="INVALID_CONSTRAINTS")
     text = message.casefold()
     bounds = floor([*(prior or []), message])
+    if not dish["eligible"]:
+        return Selection(reason=dish.get("reason") or "INELIGIBLE_OR_REDACTED")
     if (
-        not dish["eligible"]
-        or "[" in dish["name"]
+        "[" in dish["name"]
         or "[" in restaurant.get("name", "")
         or any(dish.get(k) is None for k in ("spice_level", "veg_type", "allergens"))
     ):
