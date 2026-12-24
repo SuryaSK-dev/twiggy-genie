@@ -50,7 +50,7 @@ class Place(Empty):
     confirmation_id: str
     acknowledge_total_paise: int | None = Field(
         None,
-        description="Only after extra human consent. Supply the exact preview total in integer paise (rupees x 100), not rupees. For Rs 2176 send 217600.",
+        description="Only after extra human consent. Send the exact integer total in paise (not rupees, not boolean). Use preview_order.total_paise. For Rs 2176 send 217600.",
     )
 
 

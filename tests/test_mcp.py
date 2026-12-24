@@ -174,14 +174,27 @@ async def test_checkout(host, account):
         assert preview["items"] and preview["expires_at"] and preview["eta"] == 27
         cid = preview["confirmation_id"]
         await call(other, "place_order", "INVALID_CONFIRMATION", confirmation_id=cid)
-        for options in [{}, {"acknowledge_total_paise": 217599}]:
-            await call(
+        await call(
+            one,
+            "place_order",
+            "INVALID_INPUT",
+            confirmation_id=cid,
+            acknowledge_total_paise=True,
+        )
+        for options in [
+            {},
+            {"acknowledge_total_paise": 217599},
+            {"acknowledge_total_paise": 2176},
+        ]:
+            error = await call(
                 one,
                 "place_order",
                 "HIGH_VALUE_CONFIRMATION_REQUIRED",
                 confirmation_id=cid,
                 **options,
             )
+            assert "acknowledge_total_paise=217600" in error["message"]
+            assert "not rupees" in error["message"]
         args = {"confirmation_id": cid, "acknowledge_total_paise": 217600}
         x, y = await asyncio.gather(
             call(one, "place_order", **args), call(two, "place_order", **args)
@@ -251,7 +264,7 @@ async def test_cart_modes(host, account):
             t for t in (await s.list_tools()).tools if t.name == "place_order"
         ).inputSchema
         assert (
-            "integer paise (rupees x 100), not rupees"
+            "exact integer total in paise (not rupees, not boolean)"
             in schema["properties"]["acknowledge_total_paise"]["description"]
         )
         first = await call(s, "add_to_cart", dish_id="D0618", mode="add")
