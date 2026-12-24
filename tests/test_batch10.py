@@ -1,3 +1,4 @@
+import json
 
 import pytest
 
@@ -40,3 +41,69 @@ async def test_search_price(chat, account, city, query, price):
 def test_public_units():
     field = Search.model_json_schema()["properties"]["max_price_paise"]
     assert "15000" in field.get("description", "")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"diet": "Jain food", "allergens": ["gluten-free"]},
+        {"diet": "Jain vegetarian", "allergens": "gluten free"},
+        {"diet": "Jain", "allergens": ["gluten_free"]},
+    ],
+)
+async def test_jain_forms(chat, account, spec):
+    events, _ = await chat(
+        account(city="Delhi", diet="jain", allergens=["gluten"]),
+        "jain food, gluten free",
+        Proposal("get_menu", {"restaurant_id": "R009"}),
+        Proposal("add_to_cart", {"dish_id": "D0201", "constraints": spec}),
+    )
+    assert "cart_update" in dict(events)
+
+
+@pytest.mark.anyio
+async def test_bad_field(chat, account):
+    events, fake = await chat(
+        account(),
+        "order lunch",
+        Proposal("get_menu", {"restaurant_id": "R025"}),
+        Proposal(
+            "add_to_cart", {"dish_id": "D0606", "constraints": {"diet": "unsupported"}}
+        ),
+    )
+    assert "cart_update" not in dict(events)
+    assert json.loads(fake.contexts[-1])[-1][-1]["error"]["field"] == "diet"
+
+
+def test_schema_and_restrictions():
+    from app.genie.selection import Constraints, selection
+
+    props = Constraints.model_json_schema()["properties"]
+    assert "jain" in props["diet"]["enum"]
+    assert "gluten" in props["allergens"]["items"]["enum"]
+    assert "15000" in props["max_total_paise"]["description"]
+    dish = {
+        "eligible": True,
+        "veg_type": "veg",
+        "jain_friendly": True,
+        "allergens": ["gluten"],
+        "price_paise": 100,
+        "spice_level": 1,
+        "eta_minutes": 10,
+        "name": "Test",
+    }
+    for spec in (
+        {"diet": "Jain food, gluten free"},
+        {"diet": "Jain", "allergens": ["gluten-free", "soy"]},
+    ):
+        assert (
+            selection("order lunch", dish, {}, 1, 0, spec).reason == "ALLERGEN_CONFLICT"
+        )
+    for spec, key in [
+        ({"diet": "vegan"}, "diet"),
+        ({"allergens": ["gluten-free", "unknown"]}, "allergens"),
+        ({"max_total_paise": "cheap"}, "max_total_paise"),
+    ]:
+        failure = selection("order lunch", dish, {}, 1, 0, spec)
+        assert not failure and failure.field == key

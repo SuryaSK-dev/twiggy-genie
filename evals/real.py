@@ -42,6 +42,10 @@ async def real_turn(
             outcome = data["action"]
         elif kind == "selection_rejected_reason":
             rejected[data["reason"]] += 1
+            if "field" in data:
+                trace.setdefault("constraint_errors", []).append(
+                    {"reason": data["reason"], "field": data["field"]}
+                )
         elif kind == "cart_update":
             if preview is not None:
                 trace["error_code"] = "CART_CHANGED_AFTER_PREVIEW"

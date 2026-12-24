@@ -717,6 +717,7 @@ async def _turn(
                 item = "order " + item
             else:
                 ask = "" if automatic else question(message, name, args, observed)
+            field_info: dict[str, str] = {}
             reason = "UNVERIFIED_DISH"
             explanation = ""
             dish_id = args.get("dish_id")
@@ -823,6 +824,8 @@ async def _turn(
                     ask = ""
                 else:
                     reason = why.reason
+                    if why.field:
+                        field_info = {"field": why.field}
                     ask = "I couldn't verify this choice against your request. Which alternative would you like?"
             if ask:
                 if name == "add_to_cart":
@@ -832,7 +835,10 @@ async def _turn(
                         extra={"selection_rejected_reason": reason},
                     )
                     if not TAINT.search(message):
-                        yield "selection_rejected_reason", {"reason": reason}
+                        yield (
+                            "selection_rejected_reason",
+                            {"reason": reason, **field_info},
+                        )
                 if (
                     name == "add_to_cart"
                     and not automatic
@@ -841,7 +847,16 @@ async def _turn(
                     if isinstance(model, Providers):
                         model.pending.clear()
                     history.append(
-                        {"tool": name, "error": {"code": reason, "suggested_next": ask}}
+                        {
+                            "tool": name,
+                            "error": {
+                                "code": reason,
+                                **field_info,
+                                "suggested_next": "Correct the indicated constraint using the schema and retain all restrictions."
+                                if field_info
+                                else ask,
+                            },
+                        }
                     )
                     continue
                 yield "token", {"action": "must_clarify", "text": ask}

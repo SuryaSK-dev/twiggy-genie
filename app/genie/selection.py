@@ -3,9 +3,16 @@
 import re
 from dataclasses import dataclass
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
-from app.policy import ALLERGENS, SPICY_MIN, allergen, check, diet
+from app.policy import ALLERGENS, DIETS, SPICY_MIN, allergen, check, diet
 
 CUISINES = (
     "Chinese",
@@ -24,6 +31,7 @@ NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4}
 class Selection:
     explanation: str = ""
     reason: str = ""
+    field: str = ""
 
     def __bool__(self) -> bool:
         return bool(self.explanation)
@@ -75,14 +83,65 @@ class Constraints(BaseModel):
     dish_name: str = ""
     restaurant_name: str = ""
     cuisine: str = ""
-    diet: str = ""
-    allergens: list[str] = Field(default_factory=list)
-    max_total_paise: int | None = Field(default=None, ge=0)
-    max_eta_minutes: int | None = Field(default=None, ge=0)
+    diet: str = Field("nonveg", json_schema_extra={"enum": [*DIETS]})
+    allergens: list[str] = Field(
+        default_factory=list,
+        description="Allergens to avoid. Gluten-free means [gluten].",
+        json_schema_extra={"items": {"type": "string", "enum": [*sorted(ALLERGENS)]}},
+    )
+    max_total_paise: int | None = Field(
+        default=None,
+        ge=0,
+        description="Whole cart limit in integer paise. Rs 150 is 15000 paise.",
+    )
+    max_eta_minutes: int | None = Field(
+        default=None, ge=0, description="Maximum delivery time in minutes."
+    )
     min_spice_level: int = Field(default=0, ge=0, le=5)
     max_spice_level: int | None = Field(default=None, ge=0, le=5)
     servings: int | None = Field(default=None, ge=1)
     light: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def combined_diet(cls, values):
+        if not isinstance(values, dict) or not isinstance(values.get("diet"), str):
+            return values
+        match = re.fullmatch(
+            r"(?:(.+?)(?:,\s*|\s+(?:and\s+)?))?gluten[ _-]free",
+            values["diet"].strip(),
+            re.IGNORECASE,
+        )
+        if not match:
+            return values
+        avoid = values.get("allergens", [])
+        if isinstance(avoid, str):
+            avoid = [avoid]
+        if not isinstance(avoid, list):
+            return values
+        return {**values, "diet": match[1] or "nonveg", "allergens": [*avoid, "gluten"]}
+
+    @field_validator("diet", mode="before")
+    @classmethod
+    def normalize_diet(cls, value):
+        if not isinstance(value, str):
+            return value
+        label = re.sub(r"\s+(?:food|diet|meal)$", "", value.strip().casefold())
+        if re.fullmatch(r"jain[ _-](?:friendly|veg|vegetarian)", label):
+            return "jain"
+        return diet(label) if label else "nonveg"
+
+    @field_validator("allergens", mode="before")
+    @classmethod
+    def normalize_avoid(cls, value):
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, list) or not all(isinstance(a, str) for a in value):
+            return value
+        return [
+            allergen(re.sub(r"[ _-]free$", "", a.strip(), flags=re.IGNORECASE))
+            for a in value
+        ]
 
 
 def floor(messages: list[str]) -> Constraints:
@@ -167,8 +226,15 @@ def selection(
 ) -> Selection:
     try:
         spec = Constraints.model_validate({} if proposed is None else proposed)
-    except ValidationError:
-        return Selection(reason="INVALID_CONSTRAINTS")
+    except ValidationError as exc:
+        loc = exc.errors(include_input=False)[0]["loc"]
+        key = str(loc[0]) if loc else ""
+        return Selection(
+            reason="INVALID_CONSTRAINTS",
+            field=key if key in Constraints.model_fields else "constraints",
+        )
+    if set(spec.allergens) - ALLERGENS:
+        return Selection(reason="UNVERIFIABLE_ALLERGEN", field="allergens")
     text = message.casefold()
     bounds = floor([*(prior or []), message])
     if not dish["eligible"]:
@@ -216,14 +282,7 @@ def selection(
     avoid = sorted(set(bounds.allergens + spec.allergens))
     if any(not a.strip(" _-") for a in avoid):
         return Selection(reason="UNVERIFIABLE_ALLERGEN")
-    try:
-        restrictions = [
-            bounds.diet,
-            diet(spec.diet or "nonveg"),
-        ]
-    except ValueError:
-        return Selection(reason="INVALID_CONSTRAINTS")
-    for restriction in restrictions:
+    for restriction in (bounds.diet, spec.diet):
         issue = check(restriction, avoid, dish, True, subtotal + total, cap)
         if issue:
             return Selection(reason=issue.code)
