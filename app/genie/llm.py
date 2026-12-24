@@ -12,6 +12,8 @@ from typing import Protocol
 
 import httpx
 
+from app.domain import DomainError
+
 
 class Limited(Exception):
     pass
@@ -151,9 +153,25 @@ class FakeLLM:
 
 
 class Providers:
+    def __init__(self) -> None:
+        self.attempts: list[dict] = []
+        self.round = 0
+
+    def require_key(self) -> None:
+        if not any(
+            os.getenv(k, "").strip() for k in ("GEMINI_API_KEY", "GROQ_API_KEY")
+        ):
+            raise DomainError(
+                "PROVIDER_NOT_CONFIGURED",
+                "No model provider key is configured.",
+                "Set a provider key in the server environment or switch to FakeLLM.",
+            )
+
     async def propose(
         self, user: str, message: str, tools: list[dict], history: list[dict]
     ) -> Proposal:
+        self.require_key()
+        self.round += 1
         endpoints = [
             (
                 "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
@@ -182,21 +200,31 @@ class Providers:
         }
         async with httpx.AsyncClient(timeout=12) as client:
             for url, model, key in endpoints:
-                secret = os.getenv(key)
+                secret = os.getenv(key, "").strip()
                 if not secret:
                     continue
                 for attempt in range(3):
                     await pacer.take(user, key == "GROQ_API_KEY")
+                    entry = {
+                        "round": self.round,
+                        "provider": "groq" if key == "GROQ_API_KEY" else "gemini",
+                        "model": model,
+                        "status": "transport_error",
+                    }
+                    self.attempts.append(entry)
                     try:
                         r = await client.post(
                             url,
                             json={**body, "model": model},
                             headers={"Authorization": "Bearer " + secret},
                         )
+                        entry["status"] = str(r.status_code)
                         if r.is_success:
                             data = r.json()
+                            entry["model"] = data.get("model") or model
                             msg = data["choices"][0]["message"]
                             usage = int(data.get("usage", {}).get("total_tokens", 0))
+                            entry["status"] = "answered"
                             if msg.get("tool_calls"):
                                 f = msg["tool_calls"][0]["function"]
                                 return Proposal(
@@ -211,6 +239,8 @@ class Providers:
                         pass
                     if attempt < 2:
                         pacer.defer(0.25 * 2**attempt)
+        if self.attempts and self.attempts[-1]["status"] == "429":
+            raise Limited
         raise RuntimeError("Provider unavailable")
 
 

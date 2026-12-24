@@ -107,6 +107,8 @@ def test_preference_misses(spice, minutes, misses):
 
 @pytest.mark.anyio
 async def test_paced_resume(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
     from evals import run
 
     (tmp_path / "intents.json").write_text(
@@ -136,7 +138,7 @@ async def test_paced_resume(tmp_path, monkeypatch):
             "selection_rejected_reason": {"SPICE": 1},
         }
 
-    monkeypatch.setattr(run.asyncio, "sleep", delay)
+    monkeypatch.setattr(run, "asyncio", SimpleNamespace(sleep=delay))
     monkeypatch.setattr(run, "evaluate", fake)
     await run.run(only={1, 3})
     assert calls == [1, 3] and len(waits) == 1 and 25 < waits[0] <= 30

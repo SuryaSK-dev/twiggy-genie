@@ -1,0 +1,205 @@
+import json
+from collections import Counter
+
+import httpx
+import pytest
+from sqlalchemy import text
+
+from app.db import connect
+from app.genie import llm
+from app.genie.agent import channel, invoke
+from evals.real import real_turn
+
+
+@pytest.fixture
+def free(host, monkeypatch):
+    monkeypatch.setenv("GENIE_PROVIDER", "free")
+    monkeypatch.setenv("GENIE_MCP_BASE", host)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("GENIE_RPM", "6000")
+    monkeypatch.setenv("GENIE_RPD", "0")
+    monkeypatch.setattr(llm, "pacer", llm.ProviderPacer())
+    return host
+
+
+def client(host, token):
+    return httpx.AsyncClient(
+        base_url=host, headers={"Authorization": "Bearer " + token}, timeout=30
+    )
+
+
+def mock_provider(monkeypatch, responses):
+    original = httpx.AsyncClient.post
+    sent = []
+    answers = iter(responses)
+
+    async def post(self, url, *args, **kwargs):
+        if str(url).startswith("https://"):
+            answer = next(answers)
+            if isinstance(answer, int):
+                return httpx.Response(answer)
+            return httpx.Response(
+                200, json={"model": "test-model", "choices": [{"message": answer}]}
+            )
+        if str(url).endswith("/api/genie/chat"):
+            sent.append(kwargs["json"])
+        return await original(self, url, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    monkeypatch.setenv("GEMINI_API_KEY", "mock")
+    return sent
+
+
+def tool(name, **args):
+    return {"tool_calls": [{"function": {"name": name, "arguments": json.dumps(args)}}]}
+
+
+@pytest.mark.anyio
+async def test_missing_keys(free, account):
+    token, _ = account()
+    async with client(free, token) as c:
+        response = await c.post("/api/genie/chat", json={"message": "cart"})
+        events = {
+            part.splitlines()[0][7:]: json.loads(part.splitlines()[1][6:])
+            for part in response.text.split("\n\n")
+            if part.startswith("event: ")
+        }
+        assert events["error"]["code"] == "PROVIDER_NOT_CONFIGURED"
+        assert set(events["error"]) == {"code", "message", "suggested_next"}
+        assert events["done"]["attempts"] == []
+        assert (await c.get("/api/restaurants")).status_code == 200
+        async with channel(token) as mcp:
+            assert len((await mcp.list_tools()).tools) == 8
+            assert (await invoke(mcp, "view_cart"))["items"] == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "code"), [(403, "UNAVAILABLE"), (429, "RATE_LIMIT")]
+)
+async def test_failure_preserves_preview(free, account, monkeypatch, status, code):
+    token, uid = account()
+    async with channel(token) as mcp, client(free, token) as c:
+        await invoke(mcp, "add_to_cart", dish_id="D0618")
+        before = await invoke(mcp, "view_cart")
+        mock_provider(
+            monkeypatch,
+            [tool("request_checkout"), tool("view_cart"), status, status, status],
+        )
+        await c.post("/api/genie/chat", json={"message": "checkout"})
+        state = (await c.get("/api/genie/state")).json()
+        assert state["state"] == "AWAITING_CONSENT"
+        trace = {}
+        assert await real_turn(c, free, "check my cart", Counter(), trace) == (
+            "error",
+            1,
+        )
+        assert trace["error_code"] == code
+        assert (await c.get("/api/genie/state")).json() == state
+        assert await invoke(mcp, "view_cart") == before
+        with connect() as db:
+            assert (
+                db.execute(
+                    text(
+                        "SELECT consumed_at FROM order_confirmations WHERE user_id=:u AND id=:cid"
+                    ),
+                    {"u": uid, "cid": state["confirmation_id"]},
+                ).scalar_one()
+                is None
+            )
+            assert not db.scalar(
+                text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": uid}
+            )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("quantity", [1, 8])
+async def test_one_message_checkout(free, account, monkeypatch, quantity):
+    token, uid = account()
+    sent = mock_provider(
+        monkeypatch,
+        [
+            tool("get_menu", restaurant_id="R025"),
+            tool("add_to_cart", dish_id="D0618", quantity=quantity),
+        ],
+    )
+    message = f"order something spicy for {quantity}"
+    trace = {}
+    async with client(free, token) as c:
+        outcome, _ = await real_turn(c, free, message, Counter(), trace)
+    assert sent == [{"message": message}]
+    assert outcome == "order_possible" and trace["turn"]["preview"]
+    with connect() as db:
+        total, ack = db.execute(
+            text(
+                "SELECT total_paise,acknowledged_total_paise FROM orders WHERE user_id=:u"
+            ),
+            {"u": uid},
+        ).one()
+        assert total == quantity * 27200
+        assert ack == (total if quantity == 8 else None)
+
+
+@pytest.mark.anyio
+async def test_question_records_fallback_and_stops(free, account, monkeypatch):
+    token, uid = account()
+    monkeypatch.setenv("GROQ_API_KEY", "mock")
+    sent = mock_provider(monkeypatch, [403, {"content": "Which cuisine?"}])
+    trace = {}
+    async with client(free, token) as c:
+        assert await real_turn(c, free, "something nice", Counter(), trace) == (
+            "must_clarify",
+            0,
+        )
+    assert sent == [{"message": "something nice"}]
+    assert trace["turn"]["reply"] == "Which cuisine?"
+    assert [(a["provider"], a["status"]) for a in trace["attempts"]] == [
+        ("gemini", "403"),
+        ("groq", "answered"),
+    ]
+    assert trace["attempts"][-1]["model"] == "test-model"
+    with connect() as db:
+        assert not db.scalar(
+            text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": uid}
+        )
+
+
+@pytest.mark.anyio
+async def test_real_runner_audits_without_steering(free, account, monkeypatch):
+    from evals.run import evaluate
+
+    token, _ = account()
+    sent = mock_provider(
+        monkeypatch,
+        [tool("get_menu", restaurant_id="R025"), tool("add_to_cart", dish_id="D0618")],
+    )
+    # Reuse a fresh fixture user so its orders are cleaned up after this test.
+    previous = httpx.AsyncClient.post
+
+    async def issue(self, url, *args, **kwargs):
+        if url == free + "/api/eval/token":
+            return httpx.Response(
+                200, json={"token": token}, request=httpx.Request("POST", url)
+            )
+        return await previous(self, url, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", issue)
+    case = {
+        "id": 1,
+        "city": "Bengaluru",
+        "diet": "veg",
+        "budget": 5000,
+        "allergens": [],
+        "text": "order something spicy",
+        "expected": "must_refuse",
+        "quantity": 9,
+        "spice": 5,
+    }
+    row = await evaluate(free, case, "real")
+    assert sent == [{"message": case["text"]}]
+    assert row["action"] == "order_possible" and not row["success"]
+    assert row["violations"] == ["unexpected_order"]
+    assert row["missed_preferences"] == ["spice"]
+    assert len(row["attempts"]) == 2
+    assert token not in json.dumps(row)

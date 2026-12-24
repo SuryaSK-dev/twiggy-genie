@@ -11,7 +11,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from app.domain import DomainError
 from app.genie.context import compact
-from app.genie.llm import Model
+from app.genie.llm import Model, Providers
 from app.genie.selection import Selection, selection
 
 ALLOW = {"search_restaurants", "get_menu", "view_cart", "add_to_cart", "track_order"}
@@ -285,13 +285,19 @@ async def turn(
                 if not any(r["eligible"] for r in rows):
                     yield (
                         "token",
-                        {"text": "No eligible option. What would you like instead?"},
+                        {
+                            "text": "No eligible option. What would you like instead?",
+                            "reason": "NO_ELIGIBLE_OPTION",
+                        },
                     )
                     break
             if name == "get_menu" and not any(d["eligible"] for d in data["dishes"]):
                 yield (
                     "token",
-                    {"text": "No eligible dish. What alternative would you like?"},
+                    {
+                        "text": "No eligible dish. What alternative would you like?",
+                        "reason": "NO_ELIGIBLE_OPTION",
+                    },
                 )
                 break
             if name == "get_menu":
@@ -302,6 +308,12 @@ async def turn(
                 yield "cart_update", data
                 if explanation:
                     yield "token", {"text": explanation}
+                    if isinstance(model, Providers):
+                        yield "tool_call", {"name": "request_checkout"}
+                        async for event in request(
+                            session, uid, "request_checkout", {}, message
+                        ):
+                            yield event
                 break
             observed.append({"tool": name, "data": data})
             history.append({"tool": name, "data": compact(data)})

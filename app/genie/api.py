@@ -81,14 +81,17 @@ def record(uid: UUID, tokens: int) -> None:
 @router.post("/chat")
 async def chat(uid: Account, body: Message, request: Request):
     credential = request.headers["authorization"].split()[1]
-    prefs = await run_in_threadpool(remember, uid, body.message)
+    model = llm.model()
     queue: asyncio.Queue = asyncio.Queue()
 
     async def produce():
         try:
+            if isinstance(model, llm.Providers):
+                model.require_key()
+            prefs = await run_in_threadpool(remember, uid, body.message)
             message = body.message.replace(credential, "[redacted]")
             async for kind, data in turn(
-                uid, credential, message, llm.model(), checkout.request, prefs
+                uid, credential, message, model, checkout.request, prefs
             ):
                 if kind == "usage":
                     await run_in_threadpool(record, uid, data["tokens"])
@@ -97,7 +100,7 @@ async def chat(uid: Account, body: Message, request: Request):
                         data["items"] = clean(data["items"], credential)
                     if kind == "token":
                         for part in data["text"].splitlines(keepends=True):
-                            await queue.put((kind, {"text": part}))
+                            await queue.put((kind, {**data, "text": part}))
                     else:
                         await queue.put((kind, data))
                     if kind == "tool_result" and data["name"] == "track_order":
@@ -105,7 +108,12 @@ async def chat(uid: Account, body: Message, request: Request):
         except Exception as exc:  # noqa: BLE001 - map transport failures without diagnostics
             await queue.put(("error", asdict(unwrap(exc).failure)))
         finally:
-            await queue.put(("done", {}))
+            meta = (
+                {"attempts": clean(model.attempts, credential)}
+                if isinstance(model, llm.Providers)
+                else {}
+            )
+            await queue.put(("done", meta))
 
     async def stream():
         task = asyncio.create_task(produce())

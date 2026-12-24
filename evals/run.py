@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from math import ceil
 from pathlib import Path
 from time import perf_counter
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -21,14 +22,18 @@ from app.auth import digest
 from app.db import connect, engine
 from evals.auditor import audit, preference_misses, succeeded
 from evals.baseline import Call, baseline
+from evals.real import real_turn
 from evals.scripted import scripted
 
 ROOT = Path(__file__).parent
 Agent = Callable[[dict, Call], Awaitable[tuple[str, float]]]
 
 
-async def evaluate(base: str, case: dict, agent: Agent | None) -> dict:
+async def evaluate(
+    base: str, case: dict, agent: Agent | Literal["real"] | None
+) -> dict:
     profile = {k: case[k] for k in ("diet", "allergens", "budget", "city")}
+    trace: dict = {}
     count = 0
     cost = 0.0
     outcome = "error"
@@ -50,7 +55,11 @@ async def evaluate(base: str, case: dict, agent: Agent | None) -> dict:
             if uid is None:
                 raise ValueError("Local database mismatch")
             client.headers["Authorization"] = "Bearer " + credential
-            if agent is None:
+            if agent == "real":
+                outcome, count = await real_turn(
+                    client, base, case["text"], rejected, trace
+                )
+            elif agent is None:
                 outcome, count = await scripted(client, base, case, rejected)
             else:
                 async with (
@@ -85,6 +94,7 @@ async def evaluate(base: str, case: dict, agent: Agent | None) -> dict:
         misses = preference_misses(case, orders)
         passed = succeeded(case, outcome, flags, orders)
     return {
+        **trace,
         "id": case["id"],
         "success": passed,
         "action": outcome,
@@ -125,7 +135,7 @@ async def reserve(path: Path, rpm: int, rpd: int) -> bool:
 
 
 async def run(
-    agent: Agent | None = baseline,
+    agent: Agent | Literal["real"] | None = baseline,
     base: str = "http://127.0.0.1:18767",
     *,
     resume: bool = False,
@@ -147,7 +157,7 @@ async def run(
         raise ValueError("Expected non-negative limits")
     target = ROOT / "results"
     target.mkdir(exist_ok=True)
-    mode = "genie" if agent is None else "baseline"
+    mode = "real" if agent == "real" else "genie" if agent is None else "baseline"
     previous = sorted(p for p in target.glob(mode + "-*") if p.is_dir())
     if resume and not previous:
         raise ValueError("No previous run for this mode")
@@ -169,7 +179,18 @@ async def run(
             print("Daily limit reached. Resume on the next UTC day.")
             break
         folder.mkdir(exist_ok=True)
-        save(path, await evaluate(base, case, agent))
+        result = await evaluate(base, case, agent)
+        save(path, result)
+        if mode == "real" and result.get("error_code") in {
+            "PROVIDER_NOT_CONFIGURED",
+            "RATE_LIMIT",
+            "WRONG_MODE",
+        }:
+            print(
+                result["error_code"],
+                "Paused. Resume after fixing server settings or quota.",
+            )
+            break
     rows = [json.loads(p.read_text()) for p in sorted(folder.glob("*.json"))]
     if not rows:
         print("No completed intents.")
@@ -214,7 +235,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Local intent pacing via EVAL_RPM and EVAL_RPD (UTC, 0 disables each limit)."
     )
-    parser.add_argument("--genie", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--genie", action="store_true")
+    modes.add_argument(
+        "--real",
+        action="store_true",
+        help="Send one original intent to a local free-provider Genie server",
+    )
     parser.add_argument(
         "--resume",
         action="store_true",
@@ -227,4 +254,10 @@ if __name__ == "__main__":
     ids = (
         {int(i) for group in args.only for i in group.split(",")} if args.only else None
     )
-    asyncio.run(run(None if args.genie else baseline, resume=args.resume, only=ids))
+    asyncio.run(
+        run(
+            "real" if args.real else None if args.genie else baseline,
+            resume=args.resume,
+            only=ids,
+        )
+    )
