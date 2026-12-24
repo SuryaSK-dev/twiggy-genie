@@ -149,6 +149,8 @@ async def turn(
     epoch = await run_in_threadpool(order_epoch, uid)
     recent = recall(uid)
     previous = [t for t in recent if t.get("epoch") == epoch]
+    # Only the immediately following turn may consume this account's offer.
+    pending = previous[-1].pop("offer", None) if previous else None
     allergies = sorted(
         set(
             floor([message]).allergens + (recent[-1].get("avoid", []) if recent else [])
@@ -183,8 +185,11 @@ async def turn(
         "results": [],
     }
     async for kind, data in _turn(
-        uid, credential, message, model, request, preferences, previous
+        uid, credential, message, model, request, preferences, previous, pending
     ):
+        if kind == "offer":
+            entry["offer"] = data
+            continue
         if kind == "token":
             entry["assistant"] += clean(data["text"], credential)
         elif kind == "tool_result":
@@ -340,6 +345,7 @@ async def _turn(
     request,
     preferences: list[str],
     previous: list[dict],
+    pending: dict | None,
 ):
     history: list[dict] = [{"preferences": preferences}] if preferences else []
     if previous:
@@ -427,6 +433,21 @@ async def _turn(
             yield "usage", {"tokens": 0}
             return
         forced: deque[Proposal] = deque()
+        accepting = normalized == "yes"
+        if accepting:
+            if not pending:
+                yield (
+                    "token",
+                    {"text": "Which dish would you like?", "action": "must_clarify"},
+                )
+                yield "usage", {"tokens": 0}
+                return
+            forced.extend(
+                [
+                    Proposal("get_menu", {"restaurant_id": pending["restaurant_id"]}),
+                    Proposal("add_to_cart", {"dish_id": pending["dish_id"]}),
+                ]
+            )
         order_action = {
             "track my order": "track_order",
             "where is my order": "track_order",
@@ -595,11 +616,12 @@ async def _turn(
                             },
                         )
                         break
+                    yield "offer", {"dish_id": alt, "restaurant_id": candidate[0]}
                     action = "refuse_with_alternative"
                     answer = f"I can't fulfil that request. Would you like {candidate[1]['name']} instead?"
                 yield "token", {"text": answer, "action": action}
                 break
-            if normalized in {"something nice", "order something", "yes"}:
+            if normalized in {"something nice", "order something"}:
                 yield (
                     "token",
                     {
@@ -977,8 +999,14 @@ async def _turn(
                     yield "token", {"text": explanation}
                 added.add(args["dish_id"])
                 if len(added) == len(items):
-                    if multi or (
-                        explanation and isinstance(model, Providers) and not automatic
+                    if (
+                        accepting
+                        or multi
+                        or (
+                            explanation
+                            and isinstance(model, Providers)
+                            and not automatic
+                        )
                     ):
                         yield "tool_call", {"name": "request_checkout"}
                         async for event in request(

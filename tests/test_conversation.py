@@ -428,3 +428,46 @@ async def test_swap_explicit_type(chat, account):
         ]
         == "veg"
     )
+
+
+@pytest.mark.anyio
+async def test_accept_exact_offer(chat, account):
+    user = account()
+    offer, _ = await chat(
+        user,
+        "any alternatives",
+        menu(),
+        Proposal("refuse_request", {"text": "Unavailable", "alternative_id": "D0606"}),
+    )
+    assert offer["outcome"]["action"] == "refuse_with_alternative"
+    yes, _ = await chat(user, "yes")
+    assert yes["preview"]["items"][0]["id"] == "D0606"
+    with connect() as db:
+        assert not db.scalar(
+            text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": user[1]}
+        )
+    again, _ = await chat(user, "yes")
+    assert again["outcome"]["action"] == "must_clarify" and "cart_update" not in again
+
+
+@pytest.mark.anyio
+async def test_offer_revalidates_and_is_scoped(chat, account):
+    from app.cart import view_cart
+
+    user = account()
+    other = account()
+    await chat(
+        user,
+        "suggest lunch",
+        menu(),
+        Proposal("refuse_request", {"text": "Unavailable", "alternative_id": "D0602"}),
+    )
+    unrelated, _ = await chat(other, "yes")
+    assert unrelated["outcome"]["action"] == "must_clarify"
+    with connect() as db, db.begin():
+        db.execute(
+            text("UPDATE profiles SET allergens=ARRAY['dairy'] WHERE user_id=:u"),
+            {"u": user[1]},
+        )
+    denied, _ = await chat(user, "yes")
+    assert "preview" not in denied and not view_cart(user[1])["items"]
