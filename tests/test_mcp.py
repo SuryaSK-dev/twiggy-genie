@@ -330,7 +330,7 @@ async def test_discovery(host, account):
         )
         dish = next(d for d in matches if d["is_open"] and d["veg_type"] == "veg")
         await call(s, "add_to_cart", "CITY_MISMATCH", dish_id=dish["id"])
-        await call(s, "add_to_cart", "INVALID_INPUT", dish_id="D0618", quantity="2")
+        await call(s, "add_to_cart", "INVALID_INPUT", dish_id="D0618", quantity="2.5")
         await call(s, "add_to_cart", dish_id="D0618", unused=123)
         q = await call(s, "preview_order", unused=True)
         order = await call(
@@ -436,3 +436,51 @@ async def test_logout_revokes_one_token(host, account):
         async with session(host, value):
             pytest.fail("revoked session")
     assert unauthorized(caught.value)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("qty,cap", [("2", "30000"), (2.0, 30000.0)])
+async def test_mcp_integer_compat(host, account, qty, cap):
+    value, _ = account()
+    async with session(host, value) as s:
+        schemas = {
+            t.name: t.inputSchema["properties"] for t in (await s.list_tools()).tools
+        }
+        assert schemas["add_to_cart"]["quantity"]["type"] == "integer"
+        assert {"type": "integer", "minimum": 0} in schemas["search_restaurants"][
+            "max_price_paise"
+        ]["anyOf"]
+        cart = await call(s, "add_to_cart", dish_id="D0618", quantity=qty)
+        assert cart["total_paise"] == 54400 and cart["items"][0]["quantity"] == 2
+        result = await call(s, "search_restaurants", max_price_paise=cap)
+        assert result == await call(s, "search_restaurants", max_price_paise=30000)
+        for bad in (
+            True,
+            False,
+            "2.5",
+            150.5,
+            -1,
+            -1.0,
+            "-2",
+            "two",
+            "2.0",
+            "2e3",
+            " 2",
+        ):
+            await call(s, "add_to_cart", "INVALID_INPUT", dish_id="D0618", quantity=bad)
+            await call(s, "search_restaurants", "INVALID_INPUT", max_price_paise=bad)
+        await call(s, "search_restaurants", "INVALID_INPUT", max_eta=qty)
+        await call(
+            s,
+            "place_order",
+            "INVALID_INPUT",
+            confirmation_id=str(uuid4()),
+            acknowledge_total_paise=qty,
+        )
+        assert (await call(s, "view_cart")) == cart
+    async with httpx.AsyncClient(
+        base_url=host, headers={"Authorization": "Bearer " + value}
+    ) as c:
+        assert (
+            await c.patch("/api/cart/items/D0618", json={"quantity": qty})
+        ).status_code == 422

@@ -16,6 +16,7 @@ from pydantic import (
     ConfigDict,
     Field,
     ValidationError,
+    field_validator,
     model_validator,
 )
 from starlette.concurrency import run_in_threadpool
@@ -32,7 +33,17 @@ class Empty(BaseModel):
     model_config = ConfigDict(extra="ignore", strict=True)
 
 
+def whole_number(value: object) -> object:
+    """Normalize two MCP inputs before strict integer and range checks."""
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        return int(value)
+    if type(value) is float and value.is_integer():
+        return int(value)
+    return value
+
+
 class Search(Filters):
+    normalize_price = field_validator("max_price_paise", mode="before")(whole_number)
     max_price_paise: int | None = Field(
         None,
         ge=0,
@@ -47,6 +58,7 @@ class Menu(Empty):
 
 
 class Add(Empty):
+    normalize_quantity = field_validator("quantity", mode="before")(whole_number)
     dish_id: str = Field(min_length=1, max_length=100)
     mode: Literal["add", "set", "remove", "swap"] = "add"
     replace_dish_id: str | None = None
