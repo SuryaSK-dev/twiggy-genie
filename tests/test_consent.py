@@ -572,3 +572,24 @@ async def test_price_mention(genie, account):
                 "effective_budget_paise"
             ] == limit
             await send(c, "under 700")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "phrase,did,qty",
+    [
+        ("can you swap it for D0606?", "D0606", 1),
+        ("please make it two", "D0618", 2),
+        ("could you change it to 2", "D0618", 2),
+    ],
+)
+async def test_polite_cart_change(genie, account, phrase, did, qty):
+    a, _ = account()
+    async with client(genie, a) as c:
+        await send(c, "add D0618")
+        old = (await send(c, "checkout"))["preview"]["confirmation_id"]
+        result = await send(c, phrase)
+        assert "review_closed" in result
+        line = result["cart_update"]["items"][0]
+        assert (line["id"], line["quantity"]) == (did, qty)
+        assert (await approve(c, old)).status_code == 400

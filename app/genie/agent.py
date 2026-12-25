@@ -160,6 +160,13 @@ async def turn(
             },
         )
         return
+    # Only normalize edit requests. Never turn polite prose into consent.
+    message = re.sub(
+        r"^(?:(?:can you|could you|please)\s+)+(?=(?:swap|replace|make|change|set|add|remove)\b)",
+        "",
+        message.strip(),
+        flags=re.IGNORECASE,
+    )
     word = follow_up(message)
     edit = re.match(
         r"^(?:please )?(?:add|remove|delete|clear|swap|replace|change|set|increase|decrease|"
