@@ -167,7 +167,7 @@ ALIASES = {
 FILLERS = {"any", "all", "the", "a", "my", "these"}
 EXCLUSION = re.compile(
     r"\b(?:(?P<avoid>no|without|avoid|exclude|do not include|bina)|"
-    r"(?P<eat>(?:can't|cannot|don't|do not) eat)|"
+    r"(?P<eat>(?:can'?t|cannot|don'?t|do not) eat)|(?:can'?t|cannot) have|"
     r"(?P<medical>(?:allergic|intolerant)(?: to)?|allerg(?:y|ies)(?: to)?))"
     r":?\s+(?:(?:any|all|the|a|my|these)\s+)*(?P<food>non[ -]?veg|[a-z_]+)\b"
 )
@@ -216,6 +216,8 @@ def exclusions(text: str) -> tuple[set[str], bool, bool]:
                 break
             include(more[1], more[1] == "sesame")
             tail = tail[more.end() :]
+    for term in re.findall(r"\b([a-z_]+)\s+(?:nahi|mat dalo)\b", text):
+        include(term, False)
     for term, suffix in re.findall(
         r"\b([a-z_]+)[ -](free|allergy|intolerance|intolerant)\b", text
     ):
