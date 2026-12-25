@@ -155,6 +155,15 @@ async def test_paced_resume(tmp_path, monkeypatch):
         "violations": 0,
         "selection_rejected_reason": {"SPICE": 3},
     }
+    summary = json.loads((result / "summary.json").read_text())
+    assert len(summary["commit"]) == 40
+    assert summary["success"] == summary["total"] == summary["tool_calls"] == 3
+    assert summary["intent_success"] == {"1": True, "2": True, "3": True}
+    assert "tokens" not in summary and "attempts" not in summary
+    monkeypatch.setattr(run, "git_commit", lambda: "f" * 40)
+    with pytest.raises(ValueError, match="commit"):
+        await run.run(resume=True)
+    assert calls == [1, 3, 2]
 
 
 def test_alternatives_and_unwanted_cart(account):

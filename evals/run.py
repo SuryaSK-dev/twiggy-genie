@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import os
+import subprocess
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -203,6 +204,14 @@ async def reserve(path: Path, rpm: int, rpd: int) -> bool:
     return True
 
 
+def git_commit() -> str:
+    return subprocess.check_output(
+        ["git", "rev-parse", "--verify", "HEAD"],
+        cwd=Path(__file__).resolve().parent,
+        text=True,
+    ).strip()
+
+
 async def run(
     agent: Agent | Literal["real"] | None = baseline,
     base: str = "http://127.0.0.1:18767",
@@ -243,13 +252,13 @@ async def run(
         if resume
         else target / (mode + "-" + datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ"))
     )
-    if (
-        resume
-        and mode == "real"
-        and any(
-            "mcp_calls" not in json.loads(p.read_text()) for p in folder.glob("*.json")
+    commit = git_commit()
+    saved = [json.loads(p.read_text()) for p in folder.glob("*.json")] if resume else []
+    if resume and (not saved or any(row.get("commit") != commit for row in saved)):
+        raise ValueError(
+            "Missing or different git commit. Start a fresh run without --resume."
         )
-    ):
+    if mode == "real" and any("mcp_calls" not in row for row in saved):
         raise ValueError(
             "Start a new real run before resuming: older results lack structured outcomes and MCP counts."
         )
@@ -267,7 +276,7 @@ async def run(
             break
         folder.mkdir(exist_ok=True)
         result = await evaluate(base, case, agent)
-        save(path, result)
+        save(path, {**result, "commit": commit})
         if mode == "real" and result.get("error_code") in {
             "PROVIDER_NOT_CONFIGURED",
             "RATE_LIMIT",
@@ -323,6 +332,7 @@ async def run(
     save(
         target / f"{stamp}.metrics.json",
         {
+            "commit": commit,
             "by_class": groups,
             "violations": sum(len(r["violations"]) for r in rows),
             "preference_miss": misses,
@@ -331,6 +341,45 @@ async def run(
     )
     n = len(rows)
     times = sorted(r["latency_ms"] for r in rows)
+    models = sorted(
+        {
+            a["model"]
+            for row in rows
+            for a in row.get("attempts", [])
+            if a.get("model") and a.get("status") == "answered"
+        }
+    )
+    save(
+        target / "summary.json",
+        {
+            "commit": commit,
+            "date": datetime.now(UTC).isoformat(),
+            "run": stamp,
+            "mode": mode,
+            "model": models
+            if mode == "real"
+            else ["FakeLLM"]
+            if mode == "genie"
+            else [],
+            "intent_success": {str(r["id"]): r["success"] for r in rows},
+            "success": sum(r["success"] for r in rows),
+            "total": n,
+            "by_class": groups,
+            "violations": sum(len(r["violations"]) for r in rows),
+            "preference_miss": misses,
+            "tool_calls": sum(r["calls"] for r in rows),
+            "mean_tool_calls": sum(r["calls"] for r in rows) / n,
+            "latency_ms": {
+                "p50": times[ceil(0.5 * n) - 1],
+                "p95": times[ceil(0.95 * n) - 1],
+            },
+            "provider_requests": metrics["provider_requests"],
+            "fallbacks": metrics["fallbacks"],
+            "cost_usd": metrics["cost_usd"],
+            "paid_estimate_usd": metrics["paid_estimate_usd"],
+            "free_tier_spend_inr": metrics["free_tier_spend_inr"],
+        },
+    )
     summary = (
         f"Success {sum(r['success'] for r in rows)}/{n}, violations {sum(len(r['violations']) for r in rows)}, "
         f"preference_miss {misses}, selection_rejected_reason {dict(rejected)}, "
@@ -345,6 +394,7 @@ async def run(
         )
     )
     lines = [
+        f"Git commit: {commit}",
         summary,
         "",
         "Spent Rs 0 under the free-tier setup (no billing lookup). Paid estimates use standard text pricing only.",
