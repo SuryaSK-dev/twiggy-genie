@@ -172,3 +172,34 @@ def test_catalogue(isolated):
     )
     assert client.get("/api/restaurants").status_code == 401
     assert client.post("/mcp").status_code == 401
+
+
+def test_login_window(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(auth, "monotonic", lambda: now[0], raising=False)
+    email = f"{uuid4()}@example.invalid"
+
+    def attempt(address):
+        return client.post(
+            "/api/auth/login", json={"email": address, "password": str(uuid4())}
+        ).status_code
+
+    assert [attempt(email) for _ in range(10)] == [401] * 10
+    assert attempt(email.upper()) == 429
+    assert attempt("other" + email) == 401
+    now[0] += 900
+    assert attempt(email) == 401
+
+
+def test_eval_window(monkeypatch, isolated):
+    now = [1000.0]
+    monkeypatch.setattr(auth, "monotonic", lambda: now[0], raising=False)
+    monkeypatch.setattr(auth, "_eval_hits", [], raising=False)
+    monkeypatch.setenv("EVAL_TOKEN_RPM", "2")
+
+    def attempt():
+        return client.post("/api/eval/token", json=base).status_code
+
+    assert [attempt() for _ in range(3)] == [200, 200, 429]
+    now[0] += 60
+    assert attempt() == 200

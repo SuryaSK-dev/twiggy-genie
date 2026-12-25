@@ -1,6 +1,9 @@
 import hashlib
+import os
 import secrets
 from datetime import timedelta
+from threading import Lock
+from time import monotonic
 from typing import Annotated
 from uuid import UUID
 
@@ -17,6 +20,9 @@ from app.policy import ALLERGENS, allergen, diet, now_ist
 router = APIRouter(prefix="/api")
 passwords = PasswordHasher()
 bearer = HTTPBearer(auto_error=False)
+_guard = Lock()
+_login_hits: dict[str, list[float]] = {}
+_eval_hits: list[float] = []
 
 
 def fail(code: str, msg: str, status: int = 400) -> HTTPException:
@@ -156,6 +162,20 @@ def logout(
 
 @router.post("/eval/token")
 def evaluation(p: Profile) -> dict[str, str]:
+    limit = os.getenv("EVAL_TOKEN_RPM", "120")
+    cap = (
+        int(limit)
+        if limit.isascii() and limit.isdigit() and len(limit) <= 9 and int(limit) > 0
+        else 120
+    )
+    with _guard:
+        now = monotonic()
+        _eval_hits[:] = [t for t in _eval_hits if now - t < 60]
+        if len(_eval_hits) >= cap:
+            raise fail(
+                "RATE_LIMIT", "Too many evaluation users. Retry in a minute.", 429
+            )
+        _eval_hits.append(now)
     with connect() as c, c.begin():
         uid = c.scalar(
             text("INSERT INTO users(is_eval_user) VALUES(true) RETURNING id")
@@ -182,6 +202,33 @@ def signup(data: Signup) -> dict[str, str]:
 
 @router.post("/auth/login")
 def login(data: Credentials) -> dict[str, str]:
+    email = data.email.lower()
+    # Reserve a slot before verification so parallel requests cannot bypass the cap.
+    with _guard:
+        now = monotonic()
+        for key in [k for k, v in _login_hits.items() if not v or now - v[-1] >= 900]:
+            del _login_hits[key]
+        hits = _login_hits.setdefault(email, [])
+        hits[:] = [t for t in hits if now - t < 900]
+        if len(hits) >= 10:
+            raise fail(
+                "RATE_LIMIT", "Too many failed logins. Retry in 15 minutes.", 429
+            )
+        hits.append(now)
+    failed = False
+    try:
+        return verify_login(data)
+    except HTTPException as exc:
+        failed = exc.status_code == 401
+        raise
+    finally:
+        if not failed:
+            with _guard:
+                if now in hits:
+                    hits.remove(now)
+
+
+def verify_login(data: Credentials) -> dict[str, str]:
     with connect() as c, c.begin():
         row = c.execute(
             text(

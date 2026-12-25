@@ -45,6 +45,8 @@ Genie shows the active temporary diet and allergens above the message box. They 
 Send `reset temporary restrictions` to clear temporary rules and withdraw a pending checkout preview. Your saved profile restrictions still apply.
 
 ## Genie backend
+Login allows ten failed attempts per email in a rolling 15-minute window. Evaluation token creation uses a separate per-process limit of 120 requests per minute, adjustable with `EVAL_TOKEN_RPM`. Both counters reset on restart.
+
 Default FakeLLM needs no key. Use GENIE_MCP_BASE=http://127.0.0.1:18767 with a single local worker on that port. POST /api/genie/chat with a bearer token and a JSON message. Fake examples include "add D0618", "checkout", "track <order UUID>" and "cancel <order UUID>". The preview and awaiting_consent events carry a confirmation_id. POST it to /api/genie/consent with decision approve, decline or cancel. High-value approvals need another approve with acknowledge_total_paise. GET /api/genie/state recovers the current prompt. Use "I prefer spicy" for explicit preference storage. GET /api/genie/preferences and DELETE /api/genie/preferences/{id} manage preferences.
 
 For free accounts only, GENIE_PROVIDER=free enables the optional Gemini OpenAI-compatible endpoint (GENIE_MODEL defaults to gemini-3.1-flash-lite, GEMINI_API_KEY) and optional Groq fallback (GROQ_API_KEY). Keep credentials in process environment only. No account quota or billing status is detectable here. Transport retries apply to model calls only.
