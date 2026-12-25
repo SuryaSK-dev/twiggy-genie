@@ -149,6 +149,14 @@ async def turn(
     request,
     preferences: list[str],
 ):
+    if decision_question(message):
+        yield (
+            "token",
+            {
+                "text": "Nothing changed. Send yes to approve or no to decline. For a high-value second step, send the exact total."
+            },
+        )
+        return
     word = follow_up(message)
     scoped = floor([clean(message, credential)])
     scope = "session"
@@ -226,6 +234,10 @@ async def turn(
         yield kind, data
         if kind == "token" and "action" in data:
             yield "outcome", {"action": data["action"]}
+
+
+def decision_question(text: str) -> bool:
+    return "?" in text and follow_up(text) in {"yes", "no"}
 
 
 def follow_up(text: str) -> str:

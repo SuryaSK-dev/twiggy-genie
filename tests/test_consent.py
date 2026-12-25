@@ -400,3 +400,33 @@ async def test_amount_only_at_second_step(monkeypatch, state):
         AsyncMock(return_value={"state": state, "confirmation_id": cid}),
     )
     assert await checkout.typed_reply(uuid4(), "", "500", cid) is None
+
+
+@pytest.mark.anyio
+async def test_question_is_never_consent(genie, account):
+    a, _ = account()
+    async with client(genie, a) as c:
+
+        async def questions():
+            before = (await c.get("/api/genie/state")).json()
+            for question in ("Yes?", "no?", "Yes?!  "):
+                events = await send(c, question)
+                assert (
+                    not {"review_closed", "order_update", "cart_update"} & events.keys()
+                )
+                assert (await c.get("/api/genie/state")).json() == before
+
+        await send(c, "add 8 D0618")
+        await send(c, "checkout")
+        await questions()
+        assert (await send(c, "Yes."))["awaiting_consent"][
+            "state"
+        ] == "HIGH_VALUE_AWAITING_AMOUNT"
+        await questions()
+        oid = (await send(c, "2176"))["order_update"]["order_id"]
+        await send(c, "cancel " + oid)
+        await questions()
+        await send(c, "no")
+        await send(c, "my usual")
+        await questions()
+        assert "preview" in await send(c, "yes!")
