@@ -53,7 +53,7 @@ Run python -m evals.run --genie against the local FakeLLM on port 18767. A scrip
 
 ## Measured evaluations
 
-On 25 December 2026, Gemini 3.1 Flash-Lite completed **40/40** in one local run on our own 40-intent evaluation set at commit `7e45591`. These are the supplied sample intents, scored using our classifications and database auditor. They do not measure the organizer's hidden tests or guarantee the same result on another run.
+On 25 December 2026, Gemini 3.1 Flash-Lite completed **40/40** in one local run at commit `7e45591`. We scored the 40 supplied sample intents with our own labels and database auditor. These results do not measure the organizer's hidden tests or guarantee the same result on another run.
 
 | Metric | Measured result |
 |---|---|

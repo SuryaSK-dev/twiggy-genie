@@ -265,11 +265,27 @@ export default function Workspace({
       show("chat");
       let closed=false;
       let preview: Quote | null = null;
+      let reply = "";
+      let bubble: Post | undefined;
+      function finishReply() {
+        if (bubble) voice.read(reply);
+        reply = "";
+        bubble = undefined;
+      }
       await client.chat(message.trim(), (kind, data) => {
+        if (kind !== "token" && kind !== "heartbeat") finishReply();
         switch (kind) {
-          case "token":
-            post("bot", (data as { text: string }).text);
+          case "token": {
+            reply += (data as { text: string }).text;
+            if (!reply.trim()) break;
+            const previous = bubble;
+            const next: Post = { kind: "bot", text: reply };
+            bubble = next;
+            update((old) => previous
+              ? old.map((item) => item === previous ? next : item)
+              : [...old, next]);
             break;
+          }
           case "heartbeat":
             beat((n) => n + 1);
             break;
@@ -338,6 +354,7 @@ export default function Workspace({
             break;
         }
       },pending?.confirmation_id ?? null);
+      finishReply();
       if(closed) await refreshCart();
       await refreshPrefs();
     });

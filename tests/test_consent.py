@@ -409,7 +409,7 @@ async def test_question_is_never_consent(genie, account):
 
         async def questions():
             before = (await c.get("/api/genie/state")).json()
-            for question in ("Yes?", "no?", "Yes?!  "):
+            for question in ("Yes?", "no?", "Yes?!  ", "2176?"):
                 events = await send(c, question)
                 assert (
                     not {"review_closed", "order_update", "cart_update"} & events.keys()

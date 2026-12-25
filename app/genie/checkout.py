@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.db import connect
 from app.domain import DomainError
-from app.genie.agent import channel, decision_question, follow_up, invoke
+from app.genie.agent import channel, follow_up, invoke
 from app.policy import IST
 
 EDGES = {
@@ -197,7 +197,7 @@ async def consent(uid, credential, cid, decision, amount):
 
 async def typed_reply(uid, credential, message, review_id):
     """Only the raw authenticated chat request can enter this path."""
-    if decision_question(message):
+    if "?" in message:
         return None
     word = follow_up(message)
     match = re.fullmatch(
