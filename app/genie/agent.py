@@ -163,7 +163,7 @@ async def turn(
         r"make (?:it|that)|less spicy|milder|more spicy|spicier|not spicy)\b",
         word,
     )
-    if edit and await run_in_threadpool(invalidate_preview, uid):
+    if edit is not None and await run_in_threadpool(invalidate_preview, uid):
         yield "review_closed", {}
     scoped = floor([clean(message, credential)])
     scope = "session"

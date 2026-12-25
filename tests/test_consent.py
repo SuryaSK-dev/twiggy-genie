@@ -486,7 +486,7 @@ async def test_refused_edit_closes_review(genie, account):
 
 @pytest.mark.anyio
 async def test_order_limit_survives_rest_and_checkout(genie, account):
-    a, uid = account(budget=600)
+    a, _ = account(budget=600)
     async with client(genie, a) as c:
         await send(c, "under 300")
         await send(c, "menu R025")

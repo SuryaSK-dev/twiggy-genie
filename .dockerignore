@@ -1,5 +1,7 @@
 *
 !app/
+!evals/
+evals/results/
 !tests/
 !migrations/
 !alembic.ini
