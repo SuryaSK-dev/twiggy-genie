@@ -8,7 +8,7 @@ from sqlalchemy import text
 from app.auth import identity
 from app.db import connect
 from app.domain import DomainError
-from app.policy import ALLERGENS, check, eta
+from app.policy import ALLERGENS, Failure, check, eta
 
 router = APIRouter(prefix="/api")
 
@@ -38,6 +38,7 @@ def catalogue_for(
             .mappings()
             .one()
         )
+        home_city = p["city"]
         if f.city is not None and not restaurant_id:
             target = c.execute(
                 text(
@@ -102,6 +103,12 @@ def catalogue_for(
         issue = check(p["diet"], p["allergens"], d, d["is_open"], d["price_paise"], cap)
         if issue and not include_blocked:
             continue
+        if p["city"] != home_city:
+            issue = Failure(
+                "CITY_MISMATCH",
+                "Outside your delivery city.",
+                "Search your profile city.",
+            )
         minutes = eta(
             d["prep_minutes"],
             d["latitude"],

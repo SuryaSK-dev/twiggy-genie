@@ -74,6 +74,9 @@ def test_constraints():
     restaurant = {"name": "Kitchen", "cuisine": "North Indian"}
     msg = CASES[0]["text"]
     assert selection(msg, meal, restaurant, 1, 0)
+    for phrase in ("no dessert", "without dessert", "no desserts"):
+        assert selection(phrase, meal, restaurant, 1, 0)
+        assert not selection(phrase, meal, {"cuisine": "Desserts"}, 1, 0)
     for change in [
         {"eligible": False},
         {"allergens": ["peanut"]},

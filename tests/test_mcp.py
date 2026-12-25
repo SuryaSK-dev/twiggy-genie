@@ -321,7 +321,14 @@ async def test_discovery(host, account):
         rows = (await call(s, "search_restaurants", city="mUMBAI", query="rice"))[
             "restaurants"
         ]
-        dish = next(d for r in rows for d in r["matching_dishes"] if d["eligible"])
+        assert rows and all(
+            not r["eligible"] and r["reason"] == "CITY_MISMATCH" for r in rows
+        )
+        matches = [d for r in rows for d in r["matching_dishes"]]
+        assert matches and all(
+            not d["eligible"] and d["reason"] == "CITY_MISMATCH" for d in matches
+        )
+        dish = next(d for d in matches if d["is_open"] and d["veg_type"] == "veg")
         await call(s, "add_to_cart", "CITY_MISMATCH", dish_id=dish["id"])
         await call(s, "add_to_cart", "INVALID_INPUT", dish_id="D0618", quantity="2")
         await call(s, "add_to_cart", dish_id="D0618", unused=123)

@@ -27,7 +27,8 @@ CUISINES = (
 NUMBERS = {
     word: n
     for n, word in enumerate(
-        "one two three four five six seven eight nine ten".split(), 1
+        ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"],
+        1,
     )
 }
 
@@ -368,8 +369,18 @@ def selection(
         and spec.dish_name.strip().casefold() not in dish["name"].casefold()
     ):
         return Selection(reason="DISH")
-    cuisine = next((c for c in CUISINES if c.casefold() in text and c != "Biryani"), "")
-    if "dessert" in text:
+    exclude_dessert = re.search(r"\b(?:no|without)\s+desserts?\b", text)
+    if exclude_dessert and restaurant.get("cuisine", "").casefold() == "desserts":
+        return Selection(reason="CUISINE")
+    cuisine = next(
+        (
+            c
+            for c in CUISINES
+            if c.casefold() in text and c not in {"Biryani", "Desserts"}
+        ),
+        "",
+    )
+    if not exclude_dessert and "dessert" in text:
         cuisine = "Desserts"
     for c in (cuisine, spec.cuisine):
         if c and c.casefold() != restaurant.get("cuisine", "").casefold():

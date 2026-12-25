@@ -1,4 +1,5 @@
 import json
+import subprocess
 from collections import Counter
 from zipfile import ZipFile
 
@@ -110,6 +111,9 @@ async def test_paced_resume(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     from evals import run
+
+    # This scenario requires a known revision even in images without Git.
+    monkeypatch.setenv("GIT_COMMIT", "a" * 40)
 
     (tmp_path / "intents.json").write_text(
         json.dumps([{"id": 1}, {"id": 2}, {"id": 3}])
@@ -237,3 +241,33 @@ def test_pricing_reference():
     official = "https://ai.google.dev/gemini-api/docs/pricing"
     assert official in (paid_estimate.__doc__ or "")
     assert official in (ROOT / "SUMMARY.md").read_text(encoding="utf8")
+
+
+@pytest.mark.parametrize(
+    "error", [FileNotFoundError(), subprocess.CalledProcessError(128, "git")]
+)
+def test_git_optional(monkeypatch, error):
+    from evals import run
+
+    def missing(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(run.subprocess, "check_output", missing)
+    monkeypatch.setenv("GIT_COMMIT", "deadbee")
+    assert run.git_commit() == "deadbee"
+    monkeypatch.delenv("GIT_COMMIT")
+    assert run.git_commit() == "unknown"
+
+
+@pytest.mark.anyio
+async def test_unknown_resume(tmp_path, monkeypatch):
+    from evals import run
+
+    monkeypatch.setattr(run, "ROOT", tmp_path)
+    monkeypatch.setattr(run, "git_commit", lambda: "unknown")
+    (tmp_path / "intents.json").write_text('[{"id":1}]')
+    old = tmp_path / "results" / "baseline-1"
+    old.mkdir(parents=True)
+    (old / "01.json").write_text('{"commit":"unknown","action":"complete"}')
+    with pytest.raises(ValueError, match="commit"):
+        await run.run(resume=True)

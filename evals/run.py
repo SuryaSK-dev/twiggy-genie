@@ -205,11 +205,15 @@ async def reserve(path: Path, rpm: int, rpd: int) -> bool:
 
 
 def git_commit() -> str:
-    return subprocess.check_output(
-        ["git", "rev-parse", "--verify", "HEAD"],
-        cwd=Path(__file__).resolve().parent,
-        text=True,
-    ).strip()
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=Path(__file__).resolve().parent,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        return os.getenv("GIT_COMMIT", "").strip() or "unknown"
 
 
 async def run(
@@ -254,7 +258,11 @@ async def run(
     )
     commit = git_commit()
     saved = [json.loads(p.read_text()) for p in folder.glob("*.json")] if resume else []
-    if resume and (not saved or any(row.get("commit") != commit for row in saved)):
+    if resume and (
+        commit == "unknown"
+        or not saved
+        or any(row.get("commit") != commit for row in saved)
+    ):
         raise ValueError(
             "Missing or different git commit. Start a fresh run without --resume."
         )
