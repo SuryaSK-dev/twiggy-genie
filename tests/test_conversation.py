@@ -712,3 +712,25 @@ async def test_change_qty_budget(chat, account):
     assert "review_closed" in result
     assert "544" in result["token"]["text"]
     assert view_cart(user[1])["total_paise"] == 27200
+
+
+@pytest.mark.anyio
+async def test_model_allergy_carries_forward(chat, account):
+    from app.cart import view_cart
+    from app.genie.memory import recall_cache_clear
+
+    user = account()
+    await chat(user, "no peanuts", Proposal(text="Okay"))
+    first, _ = await chat(user, "add D0606", menu(), add("D0606", allergens=["dairy"]))
+    assert "cart_update" in first
+    recall_cache_clear(user[1])
+    later, _ = await chat(user, "add D0602", menu(), add("D0602", allergens=[]))
+    assert "cart_update" not in later
+    assert [d["id"] for d in view_cart(user[1])["items"]] == ["D0606"]
+    with connect() as db:
+        assert set(
+            db.scalar(
+                text("SELECT session_allergens FROM genie_sessions WHERE user_id=:u"),
+                {"u": user[1]},
+            )
+        ) == {"peanut", "dairy"}

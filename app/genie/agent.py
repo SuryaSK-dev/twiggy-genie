@@ -11,6 +11,7 @@ from uuid import UUID
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from app.cart import invalidate_preview
@@ -899,6 +900,21 @@ async def _turn(
                 and isinstance(dish_id, str)
                 and not TAINT.search(message)
             ):
+                # Merge only canonical allergens under the same lock as human limits.
+                # Selection below still rejects malformed or unverifiable constraints.
+                try:
+                    proposed = Constraints.model_validate(spec).allergens
+                except ValidationError:
+                    proposed = []
+                extra = sorted(set(proposed) & ALLERGENS)
+                if extra:
+                    await run_in_threadpool(start_turn, uid, "nonveg", extra, "session")
+                    previous.append(
+                        {
+                            "user": ", ".join("allergic to " + a for a in extra),
+                            "results": [],
+                        }
+                    )
                 if args.get("mode") == "set" and ask and not automatic:
                     yield "token", {"action": "must_clarify", "text": ask}
                     break
