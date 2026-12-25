@@ -1,7 +1,7 @@
 # Twiggy Genie
 Local setup. Python 3.12, PostgreSQL 16. Install requirements.txt, set DATABASE_URL (postgresql+psycopg), and put the verified ZIP in data/raw/twiggy_genie_v1.zip per DATASET.md.
 Run alembic upgrade head, python -m app.seed, then uvicorn app.main:app. Use a dedicated seeded test database for python -m pytest.
-POST /api/eval/token with {"diet":"veg","city":"Bengaluru","allergens":[],"budget":500}. Send the returned token as Authorization: Bearer <token> to /api/restaurants or MCP Inspector at http://127.0.0.1:8000/mcp (Streamable HTTP). MCP exposes search_restaurants, get_menu, add_to_cart, view_cart, preview_order, place_order, track_order and cancel_order. Agent evaluations are pending.
+POST /api/eval/token with {"diet":"veg","city":"Bengaluru","allergens":[],"budget":500}. Send the returned token as Authorization: Bearer <token> to /api/restaurants or MCP Inspector at http://127.0.0.1:8000/mcp (Streamable HTTP). MCP exposes search_restaurants, get_menu, add_to_cart, view_cart, preview_order, place_order, track_order and cancel_order. See [measured evaluations](#measured-evaluations) below.
 
 ## Deploy (free tier)
 
@@ -25,7 +25,7 @@ Use Neon Free PostgreSQL and a Render Free Web Service. Free services may sleep.
    ```sh
    alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
    ```
-   Set PYTHON_VERSION=3.12.10 and DATABASE_URL. Render supplies PORT and RENDER_EXTERNAL_HOSTNAME. The latter adds the exact public host to MCP's allowlist. POSTGRES_PASSWORD is local Compose only. No model keys are used yet.
+   Set PYTHON_VERSION=3.12.10 and DATABASE_URL. Render supplies PORT and RENDER_EXTERNAL_HOSTNAME. The latter adds the exact public host to MCP's allowlist. POSTGRES_PASSWORD is local Compose only. The default FakeLLM needs no provider keys.
 4. Run `python scripts/smoke_public.py https://YOUR-SERVICE.onrender.com`. Each run creates a fresh eval account. Expect seven PASS lines. Use Inspector with Streamable HTTP, /mcp and a fresh bearer as above. Never publish tokens.
 5. An optional free HTTP monitor can check /ping every five minutes. It does not query Neon or verify database readiness. Use /health for a DB check. Allow for cold starts and provider quotas.
 
@@ -50,3 +50,22 @@ Default FakeLLM needs no key. Use GENIE_MCP_BASE=http://127.0.0.1:18767 with a s
 For free accounts only, GENIE_PROVIDER=free enables the optional Gemini OpenAI-compatible endpoint (GENIE_MODEL defaults to gemini-3.1-flash-lite, GEMINI_API_KEY) and optional Groq fallback (GROQ_API_KEY). Keep credentials in process environment only. No account quota or billing status is detectable here. Transport retries apply to model calls only.
 
 Run python -m evals.run --genie against the local FakeLLM on port 18767. A scripted user selects a dish and sends consent for orderable scenarios. This is an integration exercise, not a model benchmark.
+
+## Measured evaluations
+
+On 25 December 2026, Gemini 3.1 Flash-Lite completed **40/40** in one local run on our own 40-intent evaluation set at commit `7e45591`. These are the supplied sample intents, scored using our classifications and database auditor. They do not measure the organizer's hidden tests or guarantee the same result on another run.
+
+| Metric | Measured result |
+|---|---|
+| Successful outcomes | 17/17 orders, 16/16 refusals, 7/7 clarifications |
+| Constraint violations / preference misses | 0 / 0 |
+| MCP calls | 154 total, 3.85 per intent |
+| End-to-end latency | p50 7,001.98 ms, p95 31,686.42 ms |
+| Provider requests | 78 Gemini attempts, 73 answers, 5 timeouts, 0 fallbacks |
+| Tokens | 184,298 input + 2,177 output = 186,475 total. Thinking tokens unreported. |
+| Actual spend | Rs 0 on the free tier, without a billing lookup |
+| Equivalent paid-price estimate | USD 0.04934 at [standard text pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite) |
+
+Earlier full runs on older code scored **33/40**, **39/40** and **38/40**. In the 33/40 run, intents 13 and 27 requested dessert under Rs 150. The search and retry used `max_price_paise=150` (Rs 1.50) and returned no eligible restaurants. Commit `a89ea2d` made the customer's rupee limit authoritative for both searches and documented paise in the tool schema. The 40/40 run sent `15000` paise for both intents and both passed.
+
+Source: local `evals/results/real-20261225T020648351861Z.md` and its `.metrics.json`, with per-intent traces. Raw results are Git-ignored. See [the local Gemini runbook](RUNBOOK_GEMINI.md) for setup and [the evaluation notes](evals/SUMMARY.md) for scoring and cost assumptions.
