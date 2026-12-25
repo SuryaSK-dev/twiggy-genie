@@ -1,0 +1,197 @@
+[
+  {
+    "name": "quantity",
+    "messages": [
+      "add D0618",
+      "make it two"
+    ],
+    "cart": {
+      "D0618": 2
+    },
+    "placed": 0,
+    "states": {}
+  },
+  {
+    "name": "milder",
+    "messages": [
+      "add D0618",
+      "swap it for something less spicy"
+    ],
+    "cart": {
+      "D0602": 1
+    },
+    "placed": 0,
+    "states": {}
+  },
+  {
+    "name": "ordinal",
+    "messages": [
+      "menu R025",
+      "add the second one"
+    ],
+    "cart": {
+      "D0621": 1
+    },
+    "placed": 0,
+    "states": {}
+  },
+  {
+    "name": "approve",
+    "messages": [
+      "add D0618",
+      "checkout",
+      "yes"
+    ],
+    "cart": {},
+    "placed": 3,
+    "states": {}
+  },
+  {
+    "name": "decline",
+    "messages": [
+      "add D0618",
+      "checkout",
+      "no",
+      "yes"
+    ],
+    "cart": {
+      "D0618": 1
+    },
+    "placed": 0,
+    "states": {}
+  },
+  {
+    "name": "uncertain",
+    "messages": [
+      "add D0618",
+      "checkout",
+      "yes?"
+    ],
+    "cart": {
+      "D0618": 1
+    },
+    "placed": 0,
+    "states": {
+      "3": "AWAITING_CONSENT"
+    }
+  },
+  {
+    "name": "question_then_yes",
+    "messages": [
+      "add D0618",
+      "checkout",
+      "what is in my cart?",
+      "yes"
+    ],
+    "cart": {},
+    "placed": 4,
+    "states": {}
+  },
+  {
+    "name": "refused_edit",
+    "messages": [
+      "add D0618",
+      "under 300",
+      "checkout",
+      "make it two",
+      "yes"
+    ],
+    "cart": {
+      "D0618": 1
+    },
+    "placed": 0,
+    "states": {}
+  },
+  {
+    "name": "high_value",
+    "messages": [
+      "add 8 D0618",
+      "checkout",
+      "yes",
+      "2175",
+      "2176?",
+      "2176"
+    ],
+    "cart": {},
+    "placed": 6,
+    "states": {
+      "3": "HIGH_VALUE_AWAITING_AMOUNT",
+      "4": "HIGH_VALUE_AWAITING_AMOUNT",
+      "5": "HIGH_VALUE_AWAITING_AMOUNT"
+    },
+    "quantity": 8
+  },
+  {
+    "name": "cancel",
+    "messages": [
+      "add D0618",
+      "checkout",
+      "yes",
+      "cancel my last order",
+      "yes"
+    ],
+    "cart": {},
+    "placed": 3,
+    "states": {
+      "4": "CANCEL_PENDING"
+    },
+    "cancelled": 5
+  },
+  {
+    "name": "usual",
+    "messages": [
+      "add D0618",
+      "checkout",
+      "yes",
+      "get me my usual",
+      "yes"
+    ],
+    "cart": {
+      "D0618": 1
+    },
+    "placed": 3,
+    "states": {
+      "5": "AWAITING_CONSENT"
+    }
+  },
+  {
+    "name": "combined",
+    "messages": [
+      "vegetarian, no peanuts, spicy under 300 within 30 minutes",
+      "menu R025",
+      "add D0618",
+      "checkout",
+      "yes"
+    ],
+    "cart": {},
+    "placed": 5,
+    "states": {}
+  },
+  {
+    "name": "ambiguous",
+    "messages": [
+      "add D0618",
+      "add D0606",
+      "change it to 3"
+    ],
+    "cart": {
+      "D0618": 1,
+      "D0606": 1
+    },
+    "placed": 0,
+    "states": {}
+  },
+  {
+    "name": "over_budget",
+    "messages": [
+      "add D0618",
+      "budget 300",
+      "make that three"
+    ],
+    "cart": {
+      "D0618": 1
+    },
+    "placed": 0,
+    "states": {}
+  }
+]

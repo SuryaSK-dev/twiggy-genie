@@ -10,3 +10,9 @@ Success X/40, violations N, mean calls C, latency p50 L ms, p95 H ms, tokens T, 
 
 |ID|Action|Success|Violations|Preference misses|Rejections|MCP|Provider requests|Tokens|Fallbacks|Latency ms|USD|Paid estimate USD|
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
+
+## Multi-turn regression suite
+
+Run `python -m pytest -q tests/test_multiturn.py` with the local seeded database. The 14 scripted conversations use FakeLLM and a local HTTP server. The checks read active cart lines, order items, amounts, acknowledgements, cancellation and checkout state from PostgreSQL. The scripts use fixed menu IDs and simulated approvals. Report their pass count separately from the 40 sample intents.
+
+For an already running local server on port 18767, use `python -m evals.multiturn`. The owner can opt into `python -m evals.multiturn --real` against a locally configured real provider. The runner checks the server mode before chat and creates new local evaluation accounts. Real-provider conversations can use quota.

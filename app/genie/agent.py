@@ -589,6 +589,7 @@ async def _turn(
             "where is my order": "track_order",
             "where's my order": "track_order",
             "cancel my order": "request_cancel",
+            "cancel my last order": "request_cancel",
         }.get(normalized)
         if order_action:
             orders = await run_in_threadpool(recent_orders, uid)
