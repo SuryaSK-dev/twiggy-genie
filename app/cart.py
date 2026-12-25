@@ -19,13 +19,14 @@ def lock_profile(c: Connection, uid: UUID) -> dict:
         raise DomainError("UNAUTHORIZED", "Profile unavailable.", "Sign in again.")
     profile = dict(row)
     safety = c.execute(
-        text("""SELECT turn_diet, session_allergens || turn_allergens ||
+        text("""SELECT turn_diet, order_limit_paise, session_allergens || turn_allergens ||
         CASE WHEN safety_day=(now() AT TIME ZONE 'Asia/Kolkata')::date
         THEN today_allergens ELSE '{}'::text[] END AS avoid
         FROM genie_sessions WHERE user_id=:u"""),
         {"u": uid},
     ).first()
     if safety:
+        profile["order_limit_paise"] = safety.order_limit_paise
         profile["diet"] = strictest(profile["diet"], safety.turn_diet)
         if safety.avoid:
             profile["allergens"] = sorted(set(profile["allergens"] + safety.avoid))
@@ -34,7 +35,7 @@ def lock_profile(c: Connection, uid: UUID) -> dict:
 
 def finish_limits(c: Connection, uid: UUID) -> None:
     c.execute(
-        text("""UPDATE genie_sessions SET turn_allergens='{}',turn_diet='nonveg'
+        text("""UPDATE genie_sessions SET turn_allergens='{}',turn_diet='nonveg',order_limit_paise=NULL
         WHERE user_id=:u"""),
         {"u": uid},
     )
@@ -159,8 +160,9 @@ def mutate(
                 raise DomainError("ITEM_NOT_FOUND", "Item is not in the cart.")
             if not cart:
                 c.execute(
-                    text("INSERT INTO carts(user_id,restaurant_id) VALUES(:u,:r)"),
-                    {"u": uid, "r": rid},
+                    text("""INSERT INTO carts(user_id,restaurant_id,effective_budget_paise)
+                        VALUES(:u,:r,:cap)"""),
+                    {"u": uid, "r": rid, "cap": p.get("order_limit_paise")},
                 )
                 cart = active(c, uid)
         if not cart:

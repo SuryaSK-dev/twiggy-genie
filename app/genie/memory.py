@@ -28,16 +28,40 @@ def remember(uid: UUID, entry: dict) -> None:
 
 
 def start_turn(
-    uid: UUID, diet: str, avoid: list[str], scope: str
-) -> tuple[int, str, list[str]]:
+    uid: UUID,
+    diet: str,
+    avoid: list[str],
+    scope: str,
+    budget: int | None = None,
+    explicit_limit: bool = False,
+) -> tuple[int, str, list[str], bool]:
     """Serialize changes with cart and placement. Never persist raw conversation."""
     with connect() as db, db.begin():
-        lock_profile(db, uid)
+        profile = lock_profile(db, uid)
         db.execute(
             text("""INSERT INTO genie_sessions(user_id,state) VALUES(:u,'BROWSING')
           ON CONFLICT DO NOTHING"""),
             {"u": uid},
         )
+        changed = False
+        old_cap = profile.get("order_limit_paise")
+        if budget is not None and (
+            explicit_limit or old_cap is None or budget < old_cap
+        ):
+            params = {"u": uid, "cap": min(budget, profile["budget_paise"])}
+            db.execute(
+                text(
+                    "UPDATE genie_sessions SET order_limit_paise=:cap WHERE user_id=:u"
+                ),
+                params,
+            )
+            updated = db.execute(
+                text("""UPDATE carts SET effective_budget_paise=:cap,version=version+1
+                WHERE user_id=:u AND status='ACTIVE'
+                AND effective_budget_paise IS DISTINCT FROM :cap"""),
+                params,
+            )
+            changed = bool(updated.rowcount)
         row = db.execute(
             text("""SELECT turn_diet,turn_allergens,session_allergens,
           CASE WHEN safety_day=(now() AT TIME ZONE 'Asia/Kolkata')::date
@@ -67,7 +91,12 @@ def start_turn(
                 "session": groups["session"],
             },
         )
-        return order_epoch(db, uid), diet, sorted(set().union(*groups.values()))
+        return (
+            order_epoch(db, uid),
+            diet,
+            sorted(set().union(*groups.values())),
+            changed,
+        )
 
 
 def order_epoch(db, uid: UUID) -> int:

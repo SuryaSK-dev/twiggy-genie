@@ -150,6 +150,9 @@ export function Approval({
               <b>Total</b>
               <b>{money(quote.total_paise)}</b>
             </div>
+            {quote.effective_budget_paise != null && (
+              <p>Order limit · {money(quote.effective_budget_paise)}</p>
+            )}
             <p>
               <Clock3 size={15} /> Estimated delivery in {quote.eta_minutes}{" "}
               minutes

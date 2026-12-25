@@ -332,6 +332,7 @@ async def test_safe_swap(chat, account):
 async def test_scope_reset(chat, account):
     from app.cart import add_to_cart, clear_cart
     from app.confirm import preview_order
+    from app.domain import DomainError
     from app.orders import place_order
 
     user = account()
@@ -346,7 +347,18 @@ async def test_scope_reset(chat, account):
         if action == "clear":
             clear_cart(uid)
         else:
+            # The existing line costs Rs 272. A preview must respect the new cap.
+            with pytest.raises(DomainError, match="BUDGET_EXCEEDED"):
+                preview_order(uid)
+            await chat(user, "budget 272", Proposal(text="Okay"))
             place_order(uid, preview_order(uid)["confirmation_id"])
+        with connect() as db:
+            assert db.scalar(
+                text(
+                    "SELECT order_limit_paise IS NULL FROM genie_sessions WHERE user_id=:u"
+                ),
+                {"u": uid},
+            )
         blocked, _ = await chat(user, "order paneer", menu(), add("D0602"))
         assert blocked["selection_rejected_reason"]["reason"] == "ALLERGEN_CONFLICT"
         allowed, _ = await chat(user, "order chole", menu(), add("D0617"))

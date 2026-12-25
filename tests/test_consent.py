@@ -476,7 +476,43 @@ async def test_refused_edit_closes_review(genie, account):
         assert (await approve(c, cid)).status_code == 400
         assert "order_update" not in await send(c, "yes")
         with connect() as db:
-            assert not db.scalar(text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": uid})
+            assert not db.scalar(
+                text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": uid}
+            )
         fresh = (await send(c, "checkout"))["preview"]
         assert fresh["confirmation_id"] != cid and fresh["total_paise"] == 27200
         assert "order_update" in await send(c, "yes")
+
+
+@pytest.mark.anyio
+async def test_order_limit_survives_rest_and_checkout(genie, account):
+    a, uid = account(budget=600)
+    async with client(genie, a) as c:
+        await send(c, "under 300")
+        await send(c, "menu R025")
+        assert "cart_update" in await send(c, "add D0618")
+        path = "/api/cart/items/D0618"
+        edit = await c.patch(path, json={"quantity": 2})
+        assert edit.json()["code"] == "BUDGET_EXCEEDED"
+        assert (await send(c, "checkout"))["preview"]["effective_budget_paise"] == 30000
+        await send(c, "Does that cost Rs 600?")
+        assert (await c.get("/api/genie/state")).json()["state"] == "AWAITING_CONSENT"
+        assert (await c.patch(path, json={"quantity": 2})).json()[
+            "code"
+        ] == "BUDGET_EXCEEDED"
+        await send(c, "budget 900")
+        assert (await c.patch(path, json={"quantity": 2})).status_code == 200
+        quote = (await send(c, "checkout"))["preview"]
+        assert quote["effective_budget_paise"] == 60000
+        assert "review_closed" in await send(c, "under 300")
+        assert (await approve(c, quote["confirmation_id"])).status_code == 400
+        async with channel(a) as session:
+            assert (await session.call_tool("preview_order", {})).isError
+            assert (
+                await session.call_tool(
+                    "place_order", {"confirmation_id": quote["confirmation_id"]}
+                )
+            ).isError
+        await c.delete("/api/cart")
+        await send(c, "add D0618")
+        assert (await send(c, "checkout"))["preview"]["effective_budget_paise"] == 60000

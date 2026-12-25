@@ -94,8 +94,10 @@ def state(uid: UUID, action: str = "read", cid: UUID | None = None) -> dict:
                     "order_id": order,
                 }
         latest = (
-            query("""SELECT q.id,q.expires_at,q.total_paise,q.requires_extra_confirmation
+            query("""SELECT q.id,q.expires_at,q.total_paise,q.requires_extra_confirmation,
+            LEAST(a.effective_budget_paise,p.budget_paise) AS effective_budget_paise
             FROM order_confirmations q JOIN carts a ON a.id=q.cart_id AND a.user_id=q.user_id
+            JOIN profiles p ON p.user_id=q.user_id
             WHERE q.user_id=:u AND a.status='ACTIVE' AND a.version=q.cart_version
             ORDER BY q.created_at DESC,q.id DESC LIMIT 1""")
             .mappings()
@@ -122,6 +124,7 @@ def state(uid: UUID, action: str = "read", cid: UUID | None = None) -> dict:
         return {
             **save(current, pending, latest["expires_at"]),
             "total_paise": latest["total_paise"],
+            "effective_budget_paise": latest["effective_budget_paise"],
             "requires_extra_confirmation": latest["requires_extra_confirmation"],
         }
 
@@ -147,8 +150,13 @@ async def request(session, uid, name, args, message):
             return
         quote = await invoke(session, "preview_order")
         cid = UUID(quote["confirmation_id"])
-        await read(uid, "preview", cid)
-        yield "preview", quote
+        review = await read(uid, "preview", cid)
+        if review["confirmation_id"] != cid:
+            raise DomainError("INVALID_CONSENT", "Cart changed.", "Preview again.")
+        yield (
+            "preview",
+            {**quote, "effective_budget_paise": review["effective_budget_paise"]},
+        )
         yield "awaiting_consent", await read(uid, "shown", cid)
 
 

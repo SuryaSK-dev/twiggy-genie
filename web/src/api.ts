@@ -18,6 +18,7 @@ export type Line = {
 };
 export type Cart = { items: Line[]; total_paise: number; version?: number };
 export type Quote = Cart & {
+  effective_budget_paise?: number;
   confirmation_id: string;
   eta_minutes: number;
   expires_at: string;

@@ -160,7 +160,8 @@ async def turn(
     word = follow_up(message)
     edit = re.match(
         r"^(?:please )?(?:add|remove|delete|clear|swap|replace|change|set|increase|decrease|"
-        r"make (?:it|that)|less spicy|milder|more spicy|spicier|not spicy)\b", word
+        r"make (?:it|that)|less spicy|milder|more spicy|spicier|not spicy)\b",
+        word,
     )
     if edit and await run_in_threadpool(invalidate_preview, uid):
         yield "review_closed", {}
@@ -172,9 +173,18 @@ async def turn(
         scope = "order"
     elif "today" in word:
         scope = "today"
-    epoch, active_diet, allergies = await run_in_threadpool(
-        start_turn, uid, scoped.diet, scoped.allergens, scope
+    explicit_limit = bool(
+        re.search(
+            r"\b(?:under|below|within|up to|max(?:imum)?|budget|at most|less than|no more than)\b",
+            word,
+        )
     )
+    budget = scoped.max_total_paise if explicit_limit or "?" not in message else None
+    epoch, active_diet, allergies, changed = await run_in_threadpool(
+        start_turn, uid, scoped.diet, scoped.allergens, scope, budget, explicit_limit
+    )
+    if changed:
+        yield "review_closed", {}
     if scope == "reset":
         recall_cache_clear(uid)
         await run_in_threadpool(invalidate_preview, uid)
@@ -784,7 +794,9 @@ async def _turn(
                     },
                 )
                 break
-            if name == "add_to_cart" and await run_in_threadpool(invalidate_preview, uid):
+            if name == "add_to_cart" and await run_in_threadpool(
+                invalidate_preview, uid
+            ):
                 yield "review_closed", {}
             if multi and name == "request_checkout":
                 yield (
@@ -943,7 +955,10 @@ async def _turn(
                     if why.field:
                         field_info = {"field": why.field}
                     ask = "I couldn't verify this choice against your request. Which alternative would you like?"
-                    if reason == "BUDGET_EXCEEDED" and bounds.max_total_paise is not None:
+                    if (
+                        reason == "BUDGET_EXCEEDED"
+                        and bounds.max_total_paise is not None
+                    ):
                         total = subtotal + qty * dish["price_paise"]
                         ask = (
                             f"{qty} would be Rs {total // 100}, over your Rs "
