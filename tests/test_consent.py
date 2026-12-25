@@ -458,3 +458,25 @@ async def test_visible_restrictions(genie, account):
         await send(c, "reset temporary restrictions")
         assert await limits(c) == empty
         assert (await c.get("/api/profile")).json()["allergens"] == ["peanut"]
+
+
+@pytest.mark.anyio
+async def test_refused_edit_closes_review(genie, account):
+    a, uid = account()
+    async with client(genie, a) as c:
+        await send(c, "add D0618")
+        await send(c, "budget 300")
+        cid = (await send(c, "checkout"))["preview"]["confirmation_id"]
+        await send(c, "cart")
+        assert (await c.get("/api/genie/state")).json()["confirmation_id"] == cid
+        edit = await send(c, "make it two")
+        assert (await c.get("/api/genie/state")).json()["state"] == "CART_READY"
+        assert "review_closed" in edit
+        assert "544" in edit["token"]["text"] and "300" in edit["token"]["text"]
+        assert (await approve(c, cid)).status_code == 400
+        assert "order_update" not in await send(c, "yes")
+        with connect() as db:
+            assert not db.scalar(text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": uid})
+        fresh = (await send(c, "checkout"))["preview"]
+        assert fresh["confirmation_id"] != cid and fresh["total_paise"] == 27200
+        assert "order_update" in await send(c, "yes")

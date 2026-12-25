@@ -111,16 +111,17 @@ def view_cart(uid: UUID) -> dict:
         return read_cart(c, p, active(c, uid), False)
 
 
-def invalidate_preview(uid: UUID) -> None:
-    """A requested swap withdraws consent even if it later needs clarification."""
+def invalidate_preview(uid: UUID) -> bool:
+    """Withdraw a review independently of whether a later edit succeeds."""
     with connect() as c, c.begin():
         lock_profile(c, uid)
-        c.execute(
+        result = c.execute(
             text("""UPDATE carts a SET version=version+1 WHERE user_id=:u
         AND status='ACTIVE' AND EXISTS(SELECT 1 FROM order_confirmations q
         WHERE q.user_id=:u AND q.cart_id=a.id AND q.cart_version=a.version AND q.consumed_at IS NULL)"""),
             {"u": uid},
         )
+        return bool(result.rowcount)
 
 
 def mutate(

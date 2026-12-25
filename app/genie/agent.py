@@ -158,6 +158,12 @@ async def turn(
         )
         return
     word = follow_up(message)
+    edit = re.match(
+        r"^(?:please )?(?:add|remove|delete|clear|swap|replace|change|set|increase|decrease|"
+        r"make (?:it|that)|less spicy|milder|more spicy|spicier|not spicy)\b", word
+    )
+    if edit and await run_in_threadpool(invalidate_preview, uid):
+        yield "review_closed", {}
     scoped = floor([clean(message, credential)])
     scope = "session"
     if word == "reset temporary restrictions":
@@ -255,7 +261,6 @@ def follow_up(text: str) -> str:
 
 async def swap(session, uid, credential, message, previous, request):
     """Resolve the source locally. No remove-then-add intermediate state."""
-    await run_in_threadpool(invalidate_preview, uid)
     yield "tool_call", {"name": "view_cart"}
     cart = clean(await invoke(session, "view_cart"), credential)
     yield "tool_result", {"name": "view_cart", "data": cart}
@@ -779,6 +784,8 @@ async def _turn(
                     },
                 )
                 break
+            if name == "add_to_cart" and await run_in_threadpool(invalidate_preview, uid):
+                yield "review_closed", {}
             if multi and name == "request_checkout":
                 yield (
                     "token",
@@ -936,6 +943,13 @@ async def _turn(
                     if why.field:
                         field_info = {"field": why.field}
                     ask = "I couldn't verify this choice against your request. Which alternative would you like?"
+                    if reason == "BUDGET_EXCEEDED" and bounds.max_total_paise is not None:
+                        total = subtotal + qty * dish["price_paise"]
+                        ask = (
+                            f"{qty} would be Rs {total // 100}, over your Rs "
+                            f"{bounds.max_total_paise // 100} limit. "
+                            "Keep the original? Request checkout for a fresh review."
+                        )
             if ask:
                 if name == "add_to_cart":
                     if isinstance(dish_id, str) and re.fullmatch(r"D[0-9]{4}", dish_id):
