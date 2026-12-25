@@ -24,6 +24,7 @@ import {
   type Cart,
   type Quote,
   type Decision,
+  type Restrictions,
   type Profile,
   type Preference,
   type Order,
@@ -111,6 +112,7 @@ export default function Workspace({
 }) {
   const client = useMemo(() => api(token, leave), [token, leave]);
   const [profile, setProfile] = useState<Profile>();
+  const [limits, setLimits] = useState<Restrictions>();
   const [fake, setFake] = useState(false);
   const [posts, update] = useState<Post[]>([]);
   const [draft, type] = useState("");
@@ -166,6 +168,7 @@ export default function Workspace({
       if (stopped) return;
       setProfile(p);
       setFake(Boolean(state.fake));
+      setLimits(state.temporary_restrictions);
       setCart(basket);
       if (state.state === "CANCEL_PENDING") decide(state);
       if (
@@ -233,6 +236,12 @@ export default function Workspace({
     } catch (e) {
       warn(errorText(e));
     } finally {
+      try {
+        const state = await client.json<Decision>("/api/genie/state");
+        setLimits(state.temporary_restrictions);
+      } catch {
+        warn((current) => current || "Could not refresh restrictions. Reload to check them.");
+      }
       locked.current = false;
       wait(false);
     }
@@ -503,6 +512,16 @@ export default function Workspace({
             )}
           </div>
           <div className="composer">
+            {limits && (limits.diet || limits.allergens.length > 0) && (
+              <div className="restrictions" role="status">
+                <strong>Temporary restrictions</strong>
+                {limits.diet && <span> · Diet: {limits.diet}</span>}
+                {limits.allergens.length > 0 && (
+                  <span> · Avoid: {limits.allergens.join(", ").replaceAll("_", " ")}</span>
+                )}
+                <div>Send <code>reset temporary restrictions</code> to clear. Profile rules stay.</div>
+              </div>
+            )}
             <div className="activity" role="status">
               {busy ? (
                 <>

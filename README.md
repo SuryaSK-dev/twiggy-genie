@@ -5,7 +5,7 @@ POST /api/eval/token with {"diet":"veg","city":"Bengaluru","allergens":[],"budge
 
 ## Deploy (free tier)
 
-[Live API](https://twiggy-genie-68eb.onrender.com/docs) � [MCP endpoint](https://twiggy-genie-68eb.onrender.com/mcp)
+[Live API](https://twiggy-genie-68eb.onrender.com/docs) · [MCP endpoint](https://twiggy-genie-68eb.onrender.com/mcp)
 
 Request a fresh test token in PowerShell. Keep it in memory and pass it as a Bearer credential.
 
@@ -33,6 +33,12 @@ Use Neon Free PostgreSQL and a Render Free Web Service. Free services may sleep.
 Display the entire preview to the human and wait for explicit approval. Above Rs 2,000, ask for a second approval of the exact total and pass total_paise as acknowledge_total_paise. Retry an uncertain placement with the same confirmation ID. A fresh preview cannot authorize a second purchase of a checked-out cart.
 The UI edits quantities with PATCH /api/cart/items/{dish_id} and a JSON quantity. DELETE that item or DELETE /api/cart to clear. MCP add_to_cart supports mode add (default increment), set (absolute quantity, zero removes), and remove (delete the existing line). Clear remains REST-only. Acknowledge totals in integer paise, for example acknowledge_total_paise=217600 for Rs 2176.
 Run `python scripts/smoke_flow.py BASE_URL` only against a simulator. This creates an evaluation identity and places, tracks and cancels one simulated order.
+
+## Temporary restrictions
+
+Genie shows the active temporary diet and allergens above the message box. They also appear in the authenticated `GET /api/genie/state` response under `temporary_restrictions`. For example, “Jain, dairy-free for this order” applies until checkout or cart clear. “No peanuts today” lasts until midnight in India. Unqualified allergy restrictions carry across orders until reset.
+
+Send `reset temporary restrictions` to clear temporary rules and withdraw a pending checkout preview. Your saved profile restrictions still apply.
 
 ## Genie backend
 Default FakeLLM needs no key. Use GENIE_MCP_BASE=http://127.0.0.1:18767 with a single local worker on that port. POST /api/genie/chat with a bearer token and a JSON message. Fake examples include "add D0618", "checkout", "track <order UUID>" and "cancel <order UUID>". The preview and awaiting_consent events carry a confirmation_id. POST it to /api/genie/consent with decision approve, decline or cancel. High-value approvals need another approve with acknowledge_total_paise. GET /api/genie/state recovers the current prompt. Use "I prefer spicy" for explicit preference storage. GET /api/genie/preferences and DELETE /api/genie/preferences/{id} manage preferences.

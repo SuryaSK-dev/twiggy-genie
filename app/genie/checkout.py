@@ -9,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 from app.db import connect
 from app.domain import DomainError
 from app.genie.agent import channel, decision_question, follow_up, invoke
+from app.policy import IST
 
 EDGES = {
     "BROWSING": {"CART_READY", "CANCEL_PENDING"},
@@ -58,7 +59,16 @@ def state(uid: UUID, action: str = "read", cid: UUID | None = None) -> dict:
                 k=key,
                 d=expiry,
             )
-            return {"state": name, "confirmation_id": key, "expires_at": expiry}
+            result = {"state": name, "confirmation_id": key, "expires_at": expiry}
+            if action == "read" and cid is None:
+                avoid = set(s["turn_allergens"] + s["session_allergens"])
+                if s["safety_day"] == now.astimezone(IST).date():
+                    avoid.update(s["today_allergens"])
+                result["temporary_restrictions"] = {
+                    "diet": None if s["turn_diet"] == "nonveg" else s["turn_diet"],
+                    "allergens": sorted(avoid),
+                }
+            return result
 
         if action == "reset":
             return save(initial)

@@ -476,6 +476,21 @@ aside {
   width: 15px;
   color: #7a8982;
 }
+.restrictions {
+  background: #eff6ef;
+  border-left: 3px solid var(--green);
+  border-radius: 8px;
+  margin: 0 0 10px;
+  padding: 9px 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  max-height: 20vh;
+  overflow-y: auto;
+}
+.restrictions code {
+  font-weight: 600;
+}
 .composer {
   padding: 12px 26px 26px;
 }

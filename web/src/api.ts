@@ -23,7 +23,9 @@ export type Quote = Cart & {
   expires_at: string;
   requires_extra_confirmation: boolean;
 };
+export type Restrictions = { diet: string | null; allergens: string[] };
 export type Decision = {
+  temporary_restrictions?: Restrictions;
   state: string;
   confirmation_id: string;
   expires_at: string;

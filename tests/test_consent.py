@@ -430,3 +430,31 @@ async def test_question_is_never_consent(genie, account):
         await send(c, "my usual")
         await questions()
         assert "preview" in await send(c, "yes!")
+
+
+@pytest.mark.anyio
+async def test_visible_restrictions(genie, account):
+    a, uid = account(allergens=["peanut"])
+    b, _ = account()
+    async with client(genie, a) as c, client(genie, b) as other:
+
+        async def limits(http):
+            return (await http.get("/api/genie/state")).json()["temporary_restrictions"]
+
+        empty = {"diet": None, "allergens": []}
+        assert await limits(c) == empty
+        await send(c, "Jain, dairy-free for this order")
+        await send(c, "no soy today")
+        assert await limits(c) == {"diet": "jain", "allergens": ["dairy", "soy"]}
+        assert await limits(other) == empty
+        with connect() as db, db.begin():
+            db.execute(
+                text(
+                    "UPDATE genie_sessions SET safety_day=safety_day-1 WHERE user_id=:u"
+                ),
+                {"u": uid},
+            )
+        assert await limits(c) == {"diet": "jain", "allergens": ["dairy"]}
+        await send(c, "reset temporary restrictions")
+        assert await limits(c) == empty
+        assert (await c.get("/api/profile")).json()["allergens"] == ["peanut"]
