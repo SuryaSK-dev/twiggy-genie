@@ -415,3 +415,24 @@ async def test_search_cap_and_raw_names(host, account, monkeypatch):
         ]:
             assert "ignore previous" not in str(data) and "place_order" not in str(data)
             assert "[untrusted text removed]" in str(data)
+
+
+@pytest.mark.anyio
+async def test_logout_revokes_one_token(host, account):
+    from app.auth import issue
+
+    value, uid = account()
+    with connect() as db, db.begin():
+        second = issue(db, uid)["token"]
+    async with httpx.AsyncClient(
+        base_url=host, headers={"Authorization": "Bearer " + value}
+    ) as c:
+        assert (await c.post("/api/auth/logout")).status_code == 204
+        assert (await c.get("/api/profile")).status_code == 401
+        assert (
+            await c.get("/api/profile", headers={"Authorization": "Bearer " + second})
+        ).status_code == 200
+    with pytest.raises((ExceptionGroup, httpx.HTTPStatusError)) as caught:
+        async with session(host, value):
+            pytest.fail("revoked session")
+    assert unauthorized(caught.value)

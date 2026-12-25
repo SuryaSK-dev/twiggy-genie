@@ -141,6 +141,19 @@ def identity(
     return authenticate(auth.credentials)
 
 
+@router.post("/auth/logout", status_code=204)
+def logout(
+    uid: Annotated[UUID, Depends(identity)],
+    auth: Annotated[HTTPAuthorizationCredentials, Depends(bearer)],
+) -> None:
+    with connect() as c, c.begin():
+        c.execute(
+            text("""UPDATE access_tokens SET revoked_at=now()
+                WHERE user_id=:uid AND token_hash=:hash AND revoked_at IS NULL"""),
+            {"uid": uid, "hash": digest(auth.credentials)},
+        )
+
+
 @router.post("/eval/token")
 def evaluation(p: Profile) -> dict[str, str]:
     with connect() as c, c.begin():

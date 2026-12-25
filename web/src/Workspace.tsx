@@ -257,6 +257,20 @@ export default function Workspace({
       wait(false);
     }
   }
+  async function signOut() {
+    if (locked.current) return;
+    locked.current = true;
+    wait(true);
+    voice.stop();
+    try {
+      await client.json<void>("/api/auth/logout", "POST");
+      leave();
+    } catch {
+      warn("Sign-out could not be confirmed. Please retry.");
+      locked.current = false;
+      wait(false);
+    }
+  }
   function send(message: string, label = message) {
     if (!message.trim() || locked.current) return;
     void run(async () => {
@@ -462,7 +476,7 @@ export default function Workspace({
               <Heart />
               <span>Preferences</span>
             </button>
-            <button disabled={busy} aria-label="Sign out" onClick={leave}>
+            <button disabled={busy} aria-label="Sign out" onClick={signOut}>
               <LogOut />
               <span>Sign out</span>
             </button>
