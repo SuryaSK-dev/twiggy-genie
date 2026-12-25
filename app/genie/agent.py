@@ -33,6 +33,7 @@ from app.genie.selection import (
     Selection,
     exclusions,
     floor,
+    quantity_edit,
     requested_items,
     selection,
 )
@@ -612,7 +613,8 @@ async def _turn(
             forced.append(Proposal("get_menu", {"restaurant_id": rid}))
             if did:
                 forced.append(Proposal("add_to_cart", {"dish_id": did}))
-        if normalized in {"make it two", "make it 2"}:
+        target_quantity = quantity_edit(normalized)
+        if target_quantity is not None:
             yield "tool_call", {"name": "view_cart"}
             cart = clean(await invoke(session, "view_cart"), credential)
             if len(cart["items"]) != 1:
@@ -633,7 +635,7 @@ async def _turn(
                         {
                             "dish_id": cart["items"][0]["id"],
                             "mode": "set",
-                            "quantity": 2,
+                            "quantity": target_quantity,
                         },
                     ),
                 ]

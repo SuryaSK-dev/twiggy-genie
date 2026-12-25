@@ -676,3 +676,39 @@ def test_meat_exclusion(phrase):
 def test_unknown_substance():
     for phrase in ("celery allergy", "allergic to celery", "intolerant to celery"):
         assert floor([phrase]).allergens == ["celery"]
+
+
+@pytest.mark.anyio
+async def test_quantity_edits(chat, account):
+    from app.cart import add_to_cart, view_cart
+
+    user = account()
+    add_to_cart(user[1], "D0618", 2)
+    for phrase, quantity in [
+        ("make it 3", 3),
+        ("make that one", 1),
+        ("change it to 2", 2),
+        ("change quantity to ten", 10),
+        ("make it five", 5),
+    ]:
+        result, _ = await chat(user, phrase)
+        assert result["cart_update"]["items"][0]["quantity"] == quantity
+    add_to_cart(user[1], "D0606")
+    before = view_cart(user[1])
+    result, _ = await chat(user, "change it to six")
+    assert result["outcome"]["action"] == "must_clarify"
+    assert view_cart(user[1]) == before
+
+
+@pytest.mark.anyio
+async def test_change_qty_budget(chat, account):
+    from app.cart import add_to_cart, view_cart
+
+    user = account()
+    add_to_cart(user[1], "D0618")
+    await chat(user, "budget 300")
+    await chat(user, "checkout")
+    result, _ = await chat(user, "change it to 2")
+    assert "review_closed" in result
+    assert "544" in result["token"]["text"]
+    assert view_cart(user[1])["total_paise"] == 27200

@@ -24,7 +24,24 @@ CUISINES = (
     "Seafood",
     "Biryani",
 )
-NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4}
+NUMBERS = {
+    word: n
+    for n, word in enumerate(
+        "one two three four five six seven eight nine ten".split(), 1
+    )
+}
+
+
+def quantity_edit(text: str) -> int | None:
+    match = re.fullmatch(
+        r"(?:make (?:it|that)|change (?:it|quantity) to) ([1-9][0-9]{0,5}|[a-z]+)",
+        text.casefold().strip(" .!?"),
+    )
+    if not match:
+        return None
+    return int(match[1]) if match[1].isdigit() else NUMBERS.get(match[1])
+
+
 CLEAR_LIMIT = {"no limit", "remove the limit", "reset temporary restrictions"}
 
 
@@ -361,7 +378,9 @@ def selection(
         r"\b(?:for |make it |add |order )(\d{1,6}|one|two|three|four)\b", text
     )
     requested = portions[1] if portions else ""
-    count = int(requested) if requested.isdigit() else NUMBERS.get(requested, 1)
+    count = quantity_edit(text) or (
+        int(requested) if requested.isdigit() else NUMBERS.get(requested, 1)
+    )
     if (
         type(quantity) is not int
         or quantity != count
