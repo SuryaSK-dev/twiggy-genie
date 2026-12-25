@@ -65,7 +65,13 @@ async def test_unmapped_allergy_stops_add(chat, account, phrase):
 
     user = account()
     events, _ = await chat(user, phrase, menu(), add("D0618"))
-    assert events["token"]["text"].count("?") == 1
+    if phrase == "I can't eat celery":
+        assert (
+            events["token"]["text"]
+            == "If it's an allergy, say 'allergic to <food>'. Otherwise tell me what to order."
+        )
+    else:
+        assert events["token"]["text"].count("?") == 1
     assert events["outcome"]["action"] == "must_clarify"
     assert not view_cart(user[1])["items"]
 

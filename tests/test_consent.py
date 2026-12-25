@@ -524,7 +524,10 @@ async def test_dislike_is_one_turn(genie, account):
     async with client(genie, a) as c:
         for phrase in ("I don't eat chicken", "I can't eat spicy food"):
             result = await send(c, phrase)
-            assert result["token"]["text"].count("?") == 1
+            assert (
+                result["token"]["text"]
+                == "If it's an allergy, say 'allergic to <food>'. Otherwise tell me what to order."
+            )
             assert not (await c.get("/api/genie/state")).json()[
                 "temporary_restrictions"
             ]["allergens"]
@@ -593,3 +596,17 @@ async def test_polite_cart_change(genie, account, phrase, did, qty):
         line = result["cart_update"]["items"][0]
         assert (line["id"], line["quantity"]) == (did, qty)
         assert (await approve(c, old)).status_code == 400
+
+
+@pytest.mark.anyio
+async def test_clarify_celery(genie, account):
+    a, _ = account()
+    async with client(genie, a) as c:
+        result = await send(c, "I can't eat celery")
+        assert (
+            result["token"]["text"]
+            == "If it's an allergy, say 'allergic to <food>'. Otherwise tell me what to order."
+        )
+        await send(c, "allergic to celery")
+        assert "cart_update" not in await send(c, "add D0618")
+        assert not (await c.get("/api/cart")).json()["items"]

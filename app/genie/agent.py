@@ -204,7 +204,7 @@ async def turn(
         yield (
             "token",
             {
-                "text": "Is that an allergy or a food preference?",
+                "text": "If it's an allergy, say 'allergic to <food>'. Otherwise tell me what to order.",
                 "action": "must_clarify",
             },
         )

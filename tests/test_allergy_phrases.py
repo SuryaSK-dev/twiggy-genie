@@ -18,3 +18,16 @@ from app.genie.selection import floor
 )
 def test_spoken_allergies(phrase, expected):
     assert floor([phrase]).allergens == expected
+
+
+@pytest.mark.parametrize(
+    "phrase, expected",
+    [
+        ("I can't eat anything with peanuts", ["peanut"]),
+        ("I don't have food with milk", ["dairy"]),
+        ("I cannot have dishes with almonds and soya", ["soy", "tree_nut"]),
+        ("don't eat food with dairy, order peanut noodles", ["dairy"]),
+    ],
+)
+def test_clause(phrase, expected):
+    assert floor([phrase]).allergens == expected
