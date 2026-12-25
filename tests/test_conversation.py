@@ -31,6 +31,45 @@ def menu():
     return Proposal("get_menu", {"restaurant_id": "R025"})
 
 
+@pytest.mark.parametrize(
+    "phrase,expected",
+    [
+        ("no nuts", "peanut tree_nut"),
+        ("no milk", "dairy"),
+        ("without milk", "dairy"),
+        ("I can't eat peanuts", "peanut"),
+        ("avoid cashews", "tree_nut"),
+        ("bina moongphali", "peanut"),
+        ("exclude wheat and soya", "gluten soy"),
+        ("cannot eat anda", "egg"),
+        ("don't eat prawns", "shellfish"),
+        ("lactose intolerant", "dairy"),
+        ("allergic to badam", "tree_nut"),
+        ("maida-free", "gluten"),
+        ("shrimp allergy", "shellfish"),
+        ("no rush", ""),
+        ("no problem", ""),
+        ("not too spicy", ""),
+        ("I can't decide", ""),
+        ("no, cancel that", ""),
+    ],
+)
+def test_chat_allergy_words(phrase, expected):
+    assert floor([phrase]).allergens == expected.split()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("phrase", ["I can't eat celery", "allergic to celery"])
+async def test_unmapped_allergy_stops_add(chat, account, phrase):
+    from app.cart import view_cart
+
+    user = account()
+    events, _ = await chat(user, phrase, menu(), add("D0618"))
+    assert events["token"]["text"].count("?") == 1
+    assert events["outcome"]["action"] == "must_clarify"
+    assert not view_cart(user[1])["items"]
+
+
 def add(did, **constraints):
     return Proposal("add_to_cart", {"dish_id": did, "constraints": constraints})
 
@@ -552,6 +591,7 @@ async def test_pinned_menu_no_substitution(chat, account):
     [
         ("no sesame today", "D0602", "UNVERIFIABLE_ALLERGEN"),
         ("dairy-free for this order", "D0602", "ALLERGEN_CONFLICT"),
+        ("without milk", "D0602", "ALLERGEN_CONFLICT"),
         ("vegetarian please", "D0615", "DIET_VIOLATION"),
     ],
 )

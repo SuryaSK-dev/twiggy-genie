@@ -153,6 +153,57 @@ DISH_MODIFIER = re.compile(
 )
 
 
+ALIASES = {
+    "dairy": "milk lactose curd doodh",
+    "tree_nut": "cashew almond pistachio walnut kaju badam nut",
+    "peanut": "moongphali mungfali groundnut nut",
+    "gluten": "wheat maida",
+    "soy": "soya",
+    "egg": "anda",
+    "shellfish": "prawn shrimp crab",
+}
+
+
+def allergy_words(text: str) -> set[str]:
+    text = text.replace("’", "'")
+    found: set[str] = set()
+
+    def include(raw: str, explicit: bool) -> None:
+        word = allergen(raw)
+        mapped = {
+            k for k, terms in ALIASES.items() if word.removesuffix("s") in terms.split()
+        }
+        if mapped:
+            found.update(mapped)
+        elif explicit or word in ALLERGENS or word == "sesame":
+            found.add(word)
+
+    for m in re.finditer(
+        r"\b(?:(no|without|avoid|exclude|do not include|bina)|"
+        r"(?:can't|cannot|don't|do not) eat|(?:allergic|intolerant)(?: to)?|"
+        r"allerg(?:y|ies)(?: to)?):?\s+([a-z_]+)\b",
+        text,
+    ):
+        include(m[2], not m[1])
+        tail = text[m.end() :]
+        while more := re.match(r"(?:\s*,\s*|\s+)(?:and |or )?([a-z_]+)\b", tail):
+            if not more[0].strip().startswith((",", "and ", "or ")):
+                break
+            include(more[1], False)
+            tail = tail[more.end() :]
+    for term, suffix in re.findall(
+        r"\b([a-z_]+)[ -](free|allergy|intolerance|intolerant)\b", text
+    ):
+        if (
+            suffix == "free"
+            and term != "delivery"
+            or suffix != "free"
+            and term not in {"an", "a", "my", "have", "food", "am", "i", "m", "is"}
+        ):
+            include(term, True)
+    return found
+
+
 def floor(messages: list[str], *, local_item: bool = False) -> Constraints:
     caps: list[int] = []
     times: list[int] = []
@@ -209,28 +260,7 @@ def floor(messages: list[str], *, local_item: bool = False) -> Constraints:
         caps.extend(
             int(v) * 100 for v in re.findall(r"\b(\d{1,9})\s*(?:rs|rupees|inr)\b", text)
         )
-        for term in re.findall(
-            r"\b(?:no|without|avoid|exclude|do not include|allergic to|allergy to|allergies?:?)\s+([a-z_]+)\b|\b([a-z_]+)[ -]free\b",
-            text,
-        ):
-            word = allergen(term[0] or term[1])
-            if (
-                word in ALLERGENS
-                or word == "sesame"
-                or "allerg" in text
-                or term[1]
-                and word != "delivery"
-            ):
-                avoid.add(word)
-        for term in re.findall(r"\b([a-z_]+)\s+(?:allergy|intolerance)\b", text):
-            if term not in {"an", "a", "my", "have", "food"}:
-                avoid.add(allergen(term))
-        for term in re.findall(
-            r"(?:\band|\bor|,)\s*(peanuts?|soy|sesame|dairy|eggs?|gluten|tree_nuts?|shellfish)\b",
-            text,
-        ):
-            if any(w in text for w in ("no ", "without", "avoid", "allerg")):
-                avoid.add(allergen(term))
+        avoid.update(allergy_words(text))
     return Constraints(
         diet=min(diets, key=("jain", "veg", "eggetarian", "nonveg").index),
         max_total_paise=caps[-1] if caps else None,

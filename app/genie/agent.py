@@ -34,7 +34,7 @@ from app.genie.selection import (
     requested_items,
     selection,
 )
-from app.policy import check
+from app.policy import ALLERGENS, check
 
 ALLOW = {"search_restaurants", "get_menu", "view_cart", "add_to_cart", "track_order"}
 HARNESS = {"request_checkout", "request_cancel"}
@@ -220,7 +220,15 @@ async def turn(
         "results": [],
     }
     async for kind, data in _turn(
-        uid, credential, message, model, request, preferences, previous, pending
+        uid,
+        credential,
+        message,
+        model,
+        request,
+        preferences,
+        previous,
+        pending,
+        bool(set(scoped.allergens) - ALLERGENS),
     ):
         if kind == "offer":
             entry["offer"] = data
@@ -386,6 +394,7 @@ async def _turn(
     preferences: list[str],
     previous: list[dict],
     pending: dict | None,
+    unknown_allergy: bool,
 ):
     history: list[dict] = [{"preferences": preferences}] if preferences else []
     if previous:
@@ -618,6 +627,17 @@ async def _turn(
             used += step.tokens
             step_name.set("validate_arguments")
             name, args = step.name, step.args
+            if unknown_allergy and not (
+                name == "search_restaurants" or (searched and name == "get_menu")
+            ):
+                yield (
+                    "token",
+                    {
+                        "action": "must_clarify",
+                        "text": "I can't verify that allergy. Which listed allergen should I check?",
+                    },
+                )
+                break
             if (
                 not isinstance(name, str)
                 or not isinstance(args, dict)
@@ -1150,7 +1170,9 @@ async def _turn(
                 yield (
                     "token",
                     {
-                        "text": "No eligible dish. What alternative would you like?",
+                        "text": "I can't verify that allergy. Which listed allergen should I check?"
+                        if unknown_allergy
+                        else "No eligible dish. What alternative would you like?",
                         "action": "must_refuse",
                         "reason": "NO_ELIGIBLE_OPTION",
                     },
