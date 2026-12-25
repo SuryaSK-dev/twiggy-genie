@@ -144,8 +144,8 @@ class Constraints(BaseModel):
         ]
 
 
-# A dish modifier belongs to that item, not other items or later turns.
-# Keep ambiguous diet declarations ("veg only", "Jain food") order-wide.
+# In mixed orders a dish modifier belongs to that item. A single dish's
+# diet carries forward, while spice in its name stays item-specific.
 DISH_MODIFIER = re.compile(
     r"\b(?:veg|jain|spicy)\s+(?=(?:(?:fried|hakka|dum|pav|butter|masala|schezwan|paneer|chicken) +)*"
     r"(?:rice|noodles|biryani|manchurian|thali|bhaji|paneer|chicken|pizza|dosa|pasta|curry|burger|roll|sandwich|soup|dal|paratha|tikka|masala)\b)",
@@ -161,11 +161,17 @@ def floor(messages: list[str], *, local_item: bool = False) -> Constraints:
     diets = ["nonveg"]
     for index, original in enumerate(messages):
         # The last message during selection is the individual item being checked.
-        scoped = (
+        scoped = original
+        if not (local_item and index == len(messages) - 1) and DISH_MODIFIER.search(
             original
-            if local_item and index == len(messages) - 1
-            else DISH_MODIFIER.sub("", original)
-        )
+        ):
+            if len(requested_items(original)) > 1:
+                scoped = DISH_MODIFIER.sub("", original)
+            else:
+                scoped = DISH_MODIFIER.sub(
+                    lambda m: "" if m[0].strip().casefold() == "spicy" else m[0],
+                    original,
+                )
         # Nested sets of permitted foods. A weaker later proposal cannot lift a diet.
         for kind in re.findall(
             r"\b(?:non[ -]?veg(?:etarian)?|jain|vegetarian|veg|eggetarian)\b",

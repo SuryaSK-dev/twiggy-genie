@@ -167,3 +167,25 @@ async def test_mixed_order(chat, account):
             if k == "cart_update"
             for line in d["items"]
         )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("phrase", ["veg biryani", "Jain paneer"])
+async def test_single_dish_diet_survives_followup(chat, account, phrase):
+    from app.cart import view_cart
+    from app.genie.memory import recall_cache_clear
+    from app.genie.selection import floor
+
+    user = account(diet="nonveg")
+    await chat(user, phrase, Proposal(text="Which restaurant?"))
+    recall_cache_clear(user[1])
+    events, _ = await chat(
+        user,
+        "order lunch",
+        Proposal("get_menu", {"restaurant_id": "R025"}),
+        Proposal("add_to_cart", {"dish_id": "D0615"}),
+    )
+    assert "cart_update" not in dict(events)
+    assert not view_cart(user[1])["items"]
+    assert floor([phrase, "next"]).diet == phrase.split()[0].lower()
+    assert floor(["order " + phrase + " and Chicken 65"]).diet == "nonveg"
