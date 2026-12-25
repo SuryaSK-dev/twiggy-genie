@@ -647,3 +647,32 @@ async def test_reset_preserves_profile(chat, account):
             place_order(uid, preview_order(uid)["confirmation_id"])
         assert add_to_cart(uid, "D0602")["items"]
         clear_cart(uid)
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "I don't have any allergy",
+        "no allergies",
+        "oil free",
+        "sugar free",
+        "toll-free",
+        "guilt free",
+        "I cannot eat chicken",
+    ],
+)
+def test_not_allergies(phrase):
+    assert not floor([phrase]).allergens
+
+
+@pytest.mark.parametrize(
+    "phrase", ["no meat", "don't eat meat", "no non veg", "don't eat non-veg"]
+)
+def test_meat_exclusion(phrase):
+    limits = floor([phrase])
+    assert limits.diet == "veg" and not limits.allergens
+
+
+def test_unknown_substance():
+    for phrase in ("celery allergy", "allergic to celery", "intolerant to celery"):
+        assert floor([phrase]).allergens == ["celery"]

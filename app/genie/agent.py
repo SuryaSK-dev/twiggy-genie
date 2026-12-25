@@ -30,6 +30,7 @@ from app.genie.memory import (
 from app.genie.selection import (
     Constraints,
     Selection,
+    exclusions,
     floor,
     requested_items,
     selection,
@@ -185,6 +186,16 @@ async def turn(
     )
     if changed:
         yield "review_closed", {}
+    if exclusions(word)[2]:
+        yield (
+            "token",
+            {
+                "text": "Is that an allergy or a food preference?",
+                "action": "must_clarify",
+            },
+        )
+        yield "outcome", {"action": "must_clarify"}
+        return
     if scope == "reset":
         recall_cache_clear(uid)
         await run_in_threadpool(invalidate_preview, uid)

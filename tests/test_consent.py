@@ -516,3 +516,20 @@ async def test_order_limit_survives_rest_and_checkout(genie, account):
         await c.delete("/api/cart")
         await send(c, "add D0618")
         assert (await send(c, "checkout"))["preview"]["effective_budget_paise"] == 60000
+
+
+@pytest.mark.anyio
+async def test_dislike_is_one_turn(genie, account):
+    a, _ = account(diet="nonveg")
+    async with client(genie, a) as c:
+        for phrase in ("I don't eat chicken", "I can't eat spicy food"):
+            result = await send(c, phrase)
+            assert result["token"]["text"].count("?") == 1
+            assert not (await c.get("/api/genie/state")).json()[
+                "temporary_restrictions"
+            ]["allergens"]
+        assert "cart_update" in await send(c, "add D0618")
+        await send(c, "I am allergic to celery")
+        assert (await c.get("/api/genie/state")).json()["temporary_restrictions"][
+            "allergens"
+        ] == ["celery"]

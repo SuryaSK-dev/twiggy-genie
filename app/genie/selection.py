@@ -164,44 +164,69 @@ ALIASES = {
 }
 
 
-def allergy_words(text: str) -> set[str]:
-    text = text.replace("’", "'")
-    found: set[str] = set()
+FILLERS = {"any", "all", "the", "a", "my", "these"}
+EXCLUSION = re.compile(
+    r"\b(?:(?P<avoid>no|without|avoid|exclude|do not include|bina)|"
+    r"(?P<eat>(?:can't|cannot|don't|do not) eat)|"
+    r"(?P<medical>(?:allergic|intolerant)(?: to)?|allerg(?:y|ies)(?: to)?))"
+    r":?\s+(?:(?:any|all|the|a|my|these)\s+)*(?P<food>non[ -]?veg|[a-z_]+)\b"
+)
 
-    def include(raw: str, explicit: bool) -> None:
+
+def exclusions(text: str) -> tuple[set[str], bool, bool]:
+    """Return persistent allergens, vegetarian intent and a turn-only question."""
+    text = (
+        text.casefold()
+        .replace("’", "'")
+        .replace("tree nuts", "tree_nut")
+        .replace("tree nut", "tree_nut")
+    )
+    found: set[str] = set()
+    veg = clarify = False
+
+    def include(raw: str, explicit: bool) -> bool:
         word = allergen(raw)
         mapped = {
             k for k, terms in ALIASES.items() if word.removesuffix("s") in terms.split()
         }
         if mapped:
             found.update(mapped)
-        elif explicit or word in ALLERGENS or word == "sesame":
+        elif explicit or word in ALLERGENS:
             found.add(word)
+        else:
+            return False
+        return True
 
-    for m in re.finditer(
-        r"\b(?:(no|without|avoid|exclude|do not include|bina)|"
-        r"(?:can't|cannot|don't|do not) eat|(?:allergic|intolerant)(?: to)?|"
-        r"allerg(?:y|ies)(?: to)?):?\s+([a-z_]+)\b",
-        text,
-    ):
-        include(m[2], not m[1])
+    for m in EXCLUSION.finditer(text):
+        food = m["food"]
+        if food in FILLERS:
+            continue
+        if not m["medical"] and food in {"meat", "non veg", "nonveg", "non-veg"}:
+            veg = True
+        elif (
+            not include(
+                food, bool(m["medical"]) or (bool(m["avoid"]) and food == "sesame")
+            )
+            and m["eat"]
+        ):
+            clarify = True
         tail = text[m.end() :]
         while more := re.match(r"(?:\s*,\s*|\s+)(?:and |or )?([a-z_]+)\b", tail):
             if not more[0].strip().startswith((",", "and ", "or ")):
                 break
-            include(more[1], False)
+            include(more[1], more[1] == "sesame")
             tail = tail[more.end() :]
     for term, suffix in re.findall(
         r"\b([a-z_]+)[ -](free|allergy|intolerance|intolerant)\b", text
     ):
         if (
             suffix == "free"
-            and term != "delivery"
+            and term not in {"delivery", "oil", "sugar", "toll", "guilt"}
             or suffix != "free"
-            and term not in {"an", "a", "my", "have", "food", "am", "i", "m", "is"}
+            and term not in FILLERS | {"an", "have", "food", "am", "i", "m", "is", "no"}
         ):
             include(term, True)
-    return found
+    return found, veg, clarify
 
 
 def floor(messages: list[str], *, local_item: bool = False) -> Constraints:
@@ -260,7 +285,10 @@ def floor(messages: list[str], *, local_item: bool = False) -> Constraints:
         caps.extend(
             int(v) * 100 for v in re.findall(r"\b(\d{1,9})\s*(?:rs|rupees|inr)\b", text)
         )
-        avoid.update(allergy_words(text))
+        allergens, veg, _ = exclusions(text)
+        avoid.update(allergens)
+        if veg:
+            diets.append("veg")
     return Constraints(
         diet=min(diets, key=("jain", "veg", "eggetarian", "nonveg").index),
         max_total_paise=caps[-1] if caps else None,
