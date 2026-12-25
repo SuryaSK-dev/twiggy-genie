@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.db import engine
 from app.main import app
+from app.policy import ALLERGENS
 from app.seed import Dish, catalogue
 
 
@@ -35,6 +36,12 @@ def test_seeded():
     with engine.connect() as c:
         assert c.scalar(text("select count(*) from restaurants")) == 120
         assert c.scalar(text("select count(*) from dishes")) == 3000
+        assert c.scalar(text("SELECT count(DISTINCT city) FROM restaurants")) == 6
+        assert not c.scalar(text("SELECT count(*) FROM dishes WHERE allergens IS NULL"))
+        assert (
+            set(c.scalars(text("SELECT DISTINCT unnest(allergens) FROM dishes")))
+            <= ALLERGENS
+        )
         assert (
             c.scalar(text("select price_paise from dishes where id='D0001'")) == 34300
         )

@@ -1,0 +1,12 @@
+name: Ping the public simulator
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+permissions: {}
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check the web process without a database query
+        run: curl --fail --silent --show-error --max-time 90 --output /dev/null https://twiggy-genie-68eb.onrender.com/ping
