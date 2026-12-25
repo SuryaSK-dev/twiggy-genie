@@ -16,7 +16,6 @@ from app.db import connect
 from app.domain import DomainError
 from app.genie import checkout, llm
 from app.genie.agent import clean, mcp_calls, turn
-from app.genie.memory import recall
 from app.genie.preferences import remember
 from app.genie.preferences import router as preferences_router
 from app.tracking import track_order
@@ -125,16 +124,10 @@ async def chat(uid: Account, body: Message, request: Request):
         )
         if decision is not None:
             state = decision.get("state")
-            if body.message.strip().casefold() == "no":
-                recent = recall(uid)
-                if recent and recent[-1].pop("offer", None):
-                    state = "DECLINED"
             if state == "HIGH_VALUE_AWAITING_AMOUNT":
                 total = decision["total_paise"]
                 reply = f"Please type the exact total of Rs {total // 100}.{total % 100:02d} to confirm."
                 await queue.put(("awaiting_consent", decision))
-            elif state == "NEED_DECISION":
-                reply = "Please review the pending action and reply yes or no."
             else:
                 await queue.put(("review_closed", {}))
                 if state == "PLACED" or decision.get("status") == "CANCELLED":

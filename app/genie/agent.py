@@ -180,6 +180,9 @@ async def turn(
             recall_cache_clear(uid)
             previous = []
     pending = previous[-1].pop("offer", None) if previous else None
+    if pending and word == "no":
+        yield "token", {"text": "Declined. Nothing was changed."}
+        return
     # Carry limits even after the original turn leaves the eight-turn window.
     retained = previous[-1].get("limits", "") if previous else ""
     bounds = floor([retained, message])

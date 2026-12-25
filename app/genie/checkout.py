@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.db import connect
 from app.domain import DomainError
-from app.genie.agent import channel, invoke
+from app.genie.agent import channel, follow_up, invoke
 
 EDGES = {
     "BROWSING": {"CART_READY", "CANCEL_PENDING"},
@@ -187,10 +187,10 @@ async def consent(uid, credential, cid, decision, amount):
 
 async def typed_reply(uid, credential, message, review_id):
     """Only the raw authenticated chat request can enter this path."""
-    word = message.strip().casefold()
+    word = follow_up(message)
     match = re.fullmatch(
         r"(?:rs\.?\s*|₹\s*)?([0-9]{1,17}|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.([0-9]{1,2}))?",
-        word,
+        message.strip().casefold(),
     )
     if word not in {"yes", "no"} and not match:
         return None
@@ -202,9 +202,9 @@ async def typed_reply(uid, credential, message, review_id):
         "HIGH_VALUE_AWAITING_AMOUNT",
         "CANCEL_PENDING",
     }:
-        if word == "yes" and review_id in (None, ...):
-            return None
-        return {"state": "STALE"}
+        return None
+    if match and state != "HIGH_VALUE_AWAITING_AMOUNT":
+        return None
     if review_id is not ... and review_id != cid:
         return {"state": "STALE"}
     if word == "no":
@@ -218,7 +218,5 @@ async def typed_reply(uid, credential, message, review_id):
             )
         if amount != s["total_paise"]:
             return s
-    elif match:
-        return {"state": "NEED_DECISION"}
     decision = "cancel" if state == "CANCEL_PENDING" else "approve"
     return await consent(uid, credential, cid, decision, amount)

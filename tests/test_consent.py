@@ -338,7 +338,7 @@ async def test_usual(genie, account):
         assert (await send(other, "my usual"))["outcome"]["action"] == "must_clarify"
         assert (await send(c, "order my usual"))["outcome"]["action"] == "usual_offer"
         assert not view_cart(uid)["items"]
-        await send(c, "no")
+        assert "Declined" in (await send(c, "No."))["token"]["text"]
         assert "preview" not in await send(c, "yes")
         await send(c, "my usual")
         answer = await send(c, "yes")
@@ -354,3 +354,49 @@ async def test_usual(genie, account):
         assert "preview" not in await send(c, "yes")
         assert not view_cart(uid)["items"]
         assert (await send(c, "my usual"))["outcome"]["action"] == "must_clarify"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("message", ["2", "500", "no", "No."])
+async def test_ordinary_reply_reaches_agent(genie, account, monkeypatch, message):
+    from app.genie import llm
+
+    a, _ = account()
+    fake = llm.FakeLLM(llm.Proposal(text="Received"))
+    monkeypatch.setattr(llm, "model", lambda: fake)
+    async with client(genie, a) as c:
+        events = await send(c, message)
+        assert events["token"]["text"] == "Received"
+        assert "review_closed" not in events
+
+
+@pytest.mark.anyio
+async def test_punctuated_review(genie, account):
+    a, _ = account()
+    async with client(genie, a) as c:
+        await send(c, "add D0618")
+        await send(c, "checkout")
+        assert "order_update" not in await send(c, "Yes. Change it first!")
+        placed = (await send(c, "  Yes.  "))["order_update"]
+        assert placed["status"] == "PLACED"
+        await send(c, "cancel " + placed["order_id"])
+        assert "review_closed" in await send(c, " No. ")
+        await send(c, "cancel " + placed["order_id"])
+        assert (await send(c, "yes!"))["order_update"]["status"] == "CANCELLED"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("state", ["AWAITING_CONSENT", "CANCEL_PENDING"])
+async def test_amount_only_at_second_step(monkeypatch, state):
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    from app.genie import checkout
+
+    cid = uuid4()
+    monkeypatch.setattr(
+        checkout,
+        "read",
+        AsyncMock(return_value={"state": state, "confirmation_id": cid}),
+    )
+    assert await checkout.typed_reply(uuid4(), "", "500", cid) is None
