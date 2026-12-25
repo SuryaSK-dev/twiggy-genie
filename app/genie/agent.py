@@ -578,7 +578,10 @@ async def _turn(
             forced.extend(
                 [
                     Proposal("get_menu", {"restaurant_id": pending["restaurant_id"]}),
-                    Proposal("add_to_cart", {"dish_id": pending["dish_id"]}),
+                    Proposal(
+                        "add_to_cart",
+                        {"dish_id": pending["dish_id"], "constraints": {"servings": 1}},
+                    ),
                 ]
             )
         order_action = {
@@ -620,7 +623,11 @@ async def _turn(
             rid, did = target
             forced.append(Proposal("get_menu", {"restaurant_id": rid}))
             if did:
-                forced.append(Proposal("add_to_cart", {"dish_id": did}))
+                forced.append(
+                    Proposal(
+                        "add_to_cart", {"dish_id": did, "constraints": {"servings": 1}}
+                    )
+                )
         target_quantity = quantity_edit(normalized)
         if target_quantity is not None:
             yield "tool_call", {"name": "view_cart"}
@@ -644,6 +651,7 @@ async def _turn(
                             "dish_id": cart["items"][0]["id"],
                             "mode": "set",
                             "quantity": target_quantity,
+                            "constraints": {"servings": target_quantity},
                         },
                     ),
                 ]
@@ -658,6 +666,7 @@ async def _turn(
         pinned = bool(forced) or bool(re.search(r"\bfrom\s+", normalized))
         warned = False
         broadened = False
+        retried_constraints = False
         for iteration in range(8):
             automatic = bool(forced)
             step_name.set("model_request")
@@ -871,10 +880,34 @@ async def _turn(
             explanation = ""
             dish_id = args.get("dish_id")
             args = dict(args)
-            spec = args.pop(
-                "constraints",
-                None if isinstance(model, Providers) and not automatic else {},
-            )
+            spec = args.pop("constraints", None)
+            if name == "add_to_cart" and spec is None and not TAINT.search(message):
+                failure = {
+                    "code": "MISSING_CONSTRAINTS",
+                    "message": "No cart change. The constraints object is required.",
+                    "suggested_next": "Resend add_to_cart once with the same dish_id, quantity and mode, plus a constraints object containing all stated diet, allergens, max_total_paise, max_eta_minutes, spice and servings limits.",
+                }
+                yield "tool_result", {"name": name, "data": {"error": failure}}
+                if retried_constraints or iteration == 7:
+                    yield (
+                        "token",
+                        {
+                            "action": "must_clarify",
+                            "text": "Which dish and requirements should I use?",
+                        },
+                    )
+                    break
+                retried_constraints = True
+                if isinstance(model, Providers):
+                    model.pending.clear()
+                history.append(
+                    {
+                        "tool": name,
+                        "arguments": clean(args, credential),
+                        "error": failure,
+                    }
+                )
+                continue
             if name == "add_to_cart" and not isinstance(spec, dict):
                 spec = {"invalid": True}
             past = [turn["user"] for turn in previous]

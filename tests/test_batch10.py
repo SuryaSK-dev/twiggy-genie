@@ -149,8 +149,8 @@ def test_dish_scope(name):
 async def test_mixed_order(chat, account):
     steps = (
         Proposal("get_menu", {"restaurant_id": "R019"}),
-        Proposal("add_to_cart", {"dish_id": "D0451"}),
-        Proposal("add_to_cart", {"dish_id": "D0454"}),
+        Proposal("add_to_cart", {"dish_id": "D0451", "constraints": {"servings": 1}}),
+        Proposal("add_to_cart", {"dish_id": "D0454", "constraints": {"servings": 1}}),
     )
     text = "order Veg Hakka Noodles and Kung Pao Chicken"
     events, _ = await chat(account(diet="nonveg"), text, *steps)
@@ -183,7 +183,7 @@ async def test_single_dish_diet_survives_followup(chat, account, phrase):
         user,
         "order lunch",
         Proposal("get_menu", {"restaurant_id": "R025"}),
-        Proposal("add_to_cart", {"dish_id": "D0615"}),
+        Proposal("add_to_cart", {"dish_id": "D0615", "constraints": {"servings": 1}}),
     )
     assert "cart_update" not in dict(events)
     assert not view_cart(user[1])["items"]

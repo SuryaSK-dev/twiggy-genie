@@ -35,7 +35,7 @@ async def test_selection(host, account, monkeypatch, number, rid, did, reason):
     fake = FakeLLM(
         Proposal("search_restaurants"),
         Proposal("get_menu", {"restaurant_id": rid}),
-        Proposal("add_to_cart", {"dish_id": did}),
+        Proposal("add_to_cart", {"dish_id": did, "constraints": {"servings": 1}}),
     )
     events = [e async for e in turn(uid, credential, case["text"], fake, request, [])]
     assert not any(k == "error" for k, v in events)
@@ -150,7 +150,7 @@ async def test_rejected_selection(host, account, monkeypatch, caplog):
     credential, uid = account()
     fake = FakeLLM(
         Proposal("get_menu", {"restaurant_id": "R025"}),
-        Proposal("add_to_cart", {"dish_id": "D0618"}),
+        Proposal("add_to_cart", {"dish_id": "D0618", "constraints": {"servings": 1}}),
     )
     with caplog.at_level("INFO", logger="app.genie.agent"):
         events = [

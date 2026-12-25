@@ -173,7 +173,12 @@ class FakeLLM:
             m = re.fullmatch(r"add (?:(\d+) )?(d\d{4})", text)
             if m:
                 return Proposal(
-                    "add_to_cart", {"dish_id": m[2].upper(), "quantity": int(m[1] or 1)}
+                    "add_to_cart",
+                    {
+                        "dish_id": m[2].upper(),
+                        "quantity": int(m[1] or 1),
+                        "constraints": {},
+                    },
                 )
             if text.startswith("menu "):
                 return Proposal("get_menu", {"restaurant_id": text.split()[-1].upper()})

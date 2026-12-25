@@ -21,7 +21,10 @@ async def test_from_search(host, monkeypatch, account, city):
     )
     model = FakeLLM(
         Proposal("search_restaurants", filters),
-        Proposal("add_to_cart", {"quantity": 2, "dish_id": did}),
+        Proposal(
+            "add_to_cart",
+            {"quantity": 2, "dish_id": did, "constraints": {"servings": 2}},
+        ),
     )
     events = [
         e

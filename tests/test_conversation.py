@@ -762,3 +762,21 @@ def test_budget_wording(phrase):
 def test_cost_observation(phrase):
     assert floor([phrase]).max_total_paise is None
     assert floor(["under 250", phrase]).max_total_paise == 25000
+
+
+@pytest.mark.anyio
+async def test_missing_constraints_retry(chat, account):
+    from app.cart import view_cart
+
+    user = account()
+    missing = Proposal("add_to_cart", {"dish_id": "D0618"})
+    denied, model = await chat(user, "add D0618", missing, missing, add("D0618"))
+    assert not view_cart(user[1])["items"] and len(model.contexts) == 2
+    assert denied["tool_result"]["data"]["error"]["code"] == "MISSING_CONSTRAINTS"
+    assert denied["outcome"]["action"] == "must_clarify"
+    allowed, model = await chat(
+        user, "add D0618", menu(), missing, add("D0618", servings=1)
+    )
+    assert "MISSING_CONSTRAINTS" in model.contexts[-1] and "D0618" in model.contexts[-1]
+    assert "constraints" in model.contexts[-1]
+    assert allowed["cart_update"]["total_paise"] == 27200
