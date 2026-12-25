@@ -34,6 +34,10 @@ Display the entire preview to the human and wait for explicit approval. Above Rs
 The UI edits quantities with PATCH /api/cart/items/{dish_id} and a JSON quantity. DELETE that item or DELETE /api/cart to clear. MCP add_to_cart supports mode add (default increment), set (absolute quantity, zero removes), and remove (delete the existing line). Clear remains REST-only. Acknowledge totals in integer paise, for example acknowledge_total_paise=217600 for Rs 2176.
 Run `python scripts/smoke_flow.py BASE_URL` only against a simulator. This creates an evaluation identity and places, tracks and cancels one simulated order.
 
+## Optional browser voice controls
+
+Where supported, press the microphone to dictate in English (India), review the draft, then press Send. Dictation alone cannot approve, decline or place an order. Read replies aloud starts off. Microphone and playback controls appear independently when the browser supports them. Speech recognition may require microphone permission and may be processed by the browser vendor. Twiggy uses no separate speech service or key.
+
 ## Temporary restrictions
 
 Genie shows the active temporary diet and allergens above the message box. They also appear in the authenticated `GET /api/genie/state` response under `temporary_restrictions`. For example, “Jain, dairy-free for this order” applies until checkout or cart clear. “No peanuts today” lasts until midnight in India. Unqualified allergy restrictions carry across orders until reset.

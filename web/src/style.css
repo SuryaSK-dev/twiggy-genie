@@ -509,6 +509,28 @@ aside {
   height: 44px;
   border-radius: 13px;
 }
+.composer .mic {
+  background: #edf5ef;
+  color: var(--green);
+  margin-right: 6px;
+}
+.composer .read-aloud {
+  width: auto;
+  height: 32px;
+  font-size: 12px;
+  padding: 0 9px;
+  margin-bottom: 8px;
+  color: var(--green);
+  background: #edf5ef;
+}
+.composer .read-aloud svg {
+  width: 15px;
+}
+.composer button[aria-pressed="true"],
+.composer button:hover:not(:disabled) {
+  color: white;
+  background: var(--green);
+}
 .composer svg {
   width: 20px;
 }

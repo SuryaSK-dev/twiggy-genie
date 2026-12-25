@@ -1,6 +1,10 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import {
   Sparkles,
+  Mic,
+  Square,
+  Volume2,
+  VolumeX,
   MapPin,
   LogOut,
   SendHorizontal,
@@ -32,6 +36,7 @@ import {
   type Failure,
   type Result,
 } from "./api";
+import { useVoice } from "./useVoice";
 import { Brand, Genie } from "./Art";
 import { Approval, Basket, ProfileCard, Tracking } from "./Panels";
 
@@ -118,6 +123,10 @@ export default function Workspace({
   const [draft, type] = useState("");
   const [busy, wait] = useState(false);
   const [error, warn] = useState("");
+  const voice = useVoice(
+    (text) => type((old) => [old.trim(), text].filter(Boolean).join(" ").slice(0, 1200)),
+    warn,
+  );
   const [pulse, beat] = useState(0);
   const [cart, setCart] = useState<Cart>(empty);
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -149,6 +158,7 @@ export default function Workspace({
   }
   function post(kind: Post["kind"], text: string, options?: Option[]) {
     update((old) => [...old, { kind, text, options }]);
+    if (kind === "bot") voice.read(text);
   }
   function watch(id: string) {
     if (!/^[a-f0-9-]{36}$/i.test(id)) return;
@@ -227,6 +237,7 @@ export default function Workspace({
   }, [pending, orderId, tab]);
   async function run(work: () => Promise<void>) {
     if (locked.current) return;
+    voice.stop();
     locked.current = true;
     wait(true);
     warn("");
@@ -534,21 +545,39 @@ export default function Workspace({
                 "Genie · Confirm every order before placement."
               )}
             </div>
+            {voice.canSpeak && (
+              <button type="button" className="read-aloud" aria-pressed={voice.aloud}
+                onClick={voice.toggle}>
+                {voice.aloud ? <Volume2 /> : <VolumeX />}
+                Read replies aloud · {voice.aloud ? "On" : "Off"}
+              </button>
+            )}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                send(draft);
+                if (!voice.listening) send(draft);
               }}
             >
               <input
+                readOnly={voice.listening}
                 maxLength={1200}
                 value={draft}
                 onChange={(e) => type(e.target.value)}
                 aria-label="Message Genie"
-                placeholder="Ask Genie about food or your order…"
+                placeholder={voice.listening ? "Listening… Review before sending." : "Ask Genie about food or your order…"}
               />
+              {voice.canDictate && (
+                <button type="button" className="mic"
+                  aria-label={voice.listening ? "Stop dictation" : "Dictate message"}
+                  aria-pressed={voice.listening}
+                  title="Dictate in English (India), then press Send"
+                  disabled={disabled}
+                  onClick={voice.dictate}>
+                  {voice.listening ? <Square /> : <Mic />}
+                </button>
+              )}
               <button
-                disabled={disabled || !draft.trim()}
+                disabled={disabled || voice.listening || !draft.trim()}
                 aria-label="Send message"
               >
                 <SendHorizontal />
