@@ -131,6 +131,7 @@ export default function Workspace({
   const feed = useRef<HTMLDivElement>(null);
   const side = useRef<HTMLElement>(null);
   const locked = useRef(false);
+  const lastStatus = useRef("");
   const refreshPrefs = useCallback(
     () => client.json<Preference[]>("/api/genie/preferences").then(save),
     [client],
@@ -145,11 +146,7 @@ export default function Workspace({
     setQuote(null);
   }
   function post(kind: Post["kind"], text: string, options?: Option[]) {
-    update((old) =>
-      kind === "bot" && old.at(-1)?.kind === "bot"
-        ? [...old.slice(0, -1), { kind, text: old.at(-1)!.text + text }]
-        : [...old, { kind, text, options }],
-    );
+    update((old) => [...old, { kind, text, options }]);
   }
   function watch(id: string) {
     if (!/^[a-f0-9-]{36}$/i.test(id)) return;
@@ -199,8 +196,10 @@ export default function Workspace({
           cursor = next;
           report("");
           setOrder(data);
-          if (stage !== data.status) {
-            stage = data.status;
+          stage = data.status;
+          const key = orderId + ":" + stage;
+          if (key !== lastStatus.current) {
+            lastStatus.current = key;
             const text = "Order " + orderId.slice(0, 8) + " · " + stage.toLowerCase().replaceAll("_", " ");
             update(old => [...old, {kind: "bot", text}]);
           }
@@ -306,11 +305,11 @@ export default function Workspace({
           }
           case "order_update": {
             const status = data as Order;
-            post(
-              "bot",
-              "Order status · " +
-                status.status.replaceAll("_", " ").toLowerCase(),
-            );
+            // A completed review already has a human-readable reply.
+            lastStatus.current = status.order_id + ":" + status.status;
+            if (!closed) {
+              post("bot", "Order status · " + status.status.replaceAll("_", " ").toLowerCase());
+            }
             if (status.order_id !== "[redacted]") watch(status.order_id);
             break;
           }
@@ -363,11 +362,13 @@ export default function Workspace({
       }
       reset();
       if (state.state === "PLACED" && state.order_id) {
+        lastStatus.current = state.order_id + ":PLACED";
         post("bot", "Order placed! Follow its progress in Order tracking.");
         setCart(empty);
         watch(state.order_id);
         await refreshCart();
       } else if (state.status === "CANCELLED") {
+        lastStatus.current = pending.confirmation_id + ":CANCELLED";
         post("bot", "Order cancelled.");
         setOrder((current) =>
           current
