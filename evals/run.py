@@ -32,7 +32,7 @@ Agent = Callable[[dict, Call], Awaitable[tuple[str, float]]]
 
 
 def paid_estimate(attempts: list[dict]) -> float | None:
-    """Standard uncached text tariff, https://aistudio.google.com/docs/pricing#gemini-3.1-flash-lite"""
+    """Standard uncached text tariff, https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite"""
     usd_per_million = 0.0
     for a in attempts:
         if a.get("status") != "answered":

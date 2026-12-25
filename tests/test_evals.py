@@ -220,3 +220,11 @@ def test_trace_metrics():
     }
     del reply["thinking_tokens"]
     assert trace_metrics([row])["thinking_tokens"] == "unreported"
+
+
+def test_pricing_reference():
+    from evals.run import paid_estimate
+
+    official = "https://ai.google.dev/gemini-api/docs/pricing"
+    assert official in (paid_estimate.__doc__ or "")
+    assert official in (ROOT / "SUMMARY.md").read_text(encoding="utf8")
