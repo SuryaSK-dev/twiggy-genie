@@ -734,3 +734,25 @@ async def test_model_allergy_carries_forward(chat, account):
                 {"u": user[1]},
             )
         ) == {"peanut", "dairy"}
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "biryani for ₹300",
+        "₹300",
+        "I have 300 rs",
+        "a meal for Rs 300",
+        "dinner, 300 rupees",
+        "upto 300",
+        "not more than 300",
+    ],
+)
+def test_budget_wording(phrase):
+    assert floor([phrase]).max_total_paise == 30000
+
+
+@pytest.mark.parametrize("phrase", ["this dish is 600 rs", "why is it ₹300?"])
+def test_cost_observation(phrase):
+    assert floor([phrase]).max_total_paise is None
+    assert floor(["under 250", phrase]).max_total_paise == 25000

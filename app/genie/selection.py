@@ -301,11 +301,20 @@ def floor(messages: list[str], *, local_item: bool = False) -> Constraints:
         if text.strip(" .!") in CLEAR_LIMIT:
             caps.clear()
         for value in re.findall(
-            r"\b(?:under|below|within|up to|max(?:imum)?|budget|limit|at most|less than|no more than)\b"
+            r"\b(?:under|below|within|up\s*to|max(?:imum)?|budget|limit|at most|less than|no(?:t)? more than)\b"
             r"(?: of| is| to)?\s*[:=]?\s*(?:rs\.?|₹|inr)?\s*(\d{1,9})\b",
             text,
         ):
             caps.append(int(value) * 100)
+        # A standalone amount or a spending phrase, never a generic price mention.
+        amount = re.search(
+            r"(?:^|,\s*|\b(?:for|i have)\s+)"
+            r"(?:(?:₹|rs\.?|inr)\s*(\d{1,9})|(\d{1,9})\s*(?:rs|rupees|inr))"
+            r"(?=\s*(?:[.!]?$|,|with\b|and\b|for\b))",
+            text.strip(),
+        )
+        if amount:
+            caps.append(int(amount[1] or amount[2]) * 100)
         caps.extend(
             int(v) * 100
             for v in re.findall(
