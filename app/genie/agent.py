@@ -237,7 +237,8 @@ async def turn(
 
 
 def decision_question(text: str) -> bool:
-    return "?" in text and follow_up(text) in {"yes", "no"}
+    word = follow_up(text)
+    return "?" in text and (word in {"yes", "no"} or word.isdecimal())
 
 
 def follow_up(text: str) -> str:
