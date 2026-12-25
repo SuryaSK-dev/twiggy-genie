@@ -533,3 +533,42 @@ async def test_dislike_is_one_turn(genie, account):
         assert (await c.get("/api/genie/state")).json()["temporary_restrictions"][
             "allergens"
         ] == ["celery"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "phrase", ["reset temporary restrictions", "no limit", "remove the limit"]
+)
+async def test_clear_chat_cap(genie, account, phrase):
+    a, uid = account(budget=600)
+    async with client(genie, a) as c:
+        await send(c, "add D0618")
+        await send(c, "under 300")
+        old = (await send(c, "checkout"))["preview"]["confirmation_id"]
+        result = await send(c, phrase)
+        with connect() as db:
+            assert db.scalar(
+                text("""SELECT order_limit_paise IS NULL AND effective_budget_paise IS NULL
+                FROM genie_sessions JOIN carts USING(user_id) WHERE user_id=:u AND status='ACTIVE'"""),
+                {"u": uid},
+            )
+        assert "review_closed" in result
+        assert (await approve(c, old)).status_code == 400
+        assert (await send(c, "make it two"))["cart_update"]["total_paise"] == 54400
+        assert (await send(c, "checkout"))["preview"]["effective_budget_paise"] == 60000
+        assert (await c.patch("/api/cart/items/D0618", json={"quantity": 3})).json()[
+            "code"
+        ] == "BUDGET_EXCEEDED"
+
+
+@pytest.mark.anyio
+async def test_price_mention(genie, account):
+    a, _ = account(budget=900)
+    async with client(genie, a) as c:
+        await send(c, "add D0618")
+        for limit in (90000, 70000):
+            await send(c, "this dish is 600 rs")
+            assert (await send(c, "checkout"))["preview"][
+                "effective_budget_paise"
+            ] == limit
+            await send(c, "under 700")

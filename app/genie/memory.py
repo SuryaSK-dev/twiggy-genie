@@ -33,7 +33,7 @@ def start_turn(
     avoid: list[str],
     scope: str,
     budget: int | None = None,
-    explicit_limit: bool = False,
+    clear_limit: bool = False,
 ) -> tuple[int, str, list[str], bool]:
     """Serialize changes with cart and placement. Never persist raw conversation."""
     with connect() as db, db.begin():
@@ -44,11 +44,9 @@ def start_turn(
             {"u": uid},
         )
         changed = False
-        old_cap = profile.get("order_limit_paise")
-        if budget is not None and (
-            explicit_limit or old_cap is None or budget < old_cap
-        ):
-            params = {"u": uid, "cap": min(budget, profile["budget_paise"])}
+        if clear_limit or budget is not None:
+            cap = None if budget is None else min(budget, profile["budget_paise"])
+            params = {"u": uid, "cap": cap, "clear": clear_limit}
             db.execute(
                 text(
                     "UPDATE genie_sessions SET order_limit_paise=:cap WHERE user_id=:u"
@@ -58,7 +56,7 @@ def start_turn(
             updated = db.execute(
                 text("""UPDATE carts SET effective_budget_paise=:cap,version=version+1
                 WHERE user_id=:u AND status='ACTIVE'
-                AND effective_budget_paise IS DISTINCT FROM :cap"""),
+                AND (:clear OR effective_budget_paise IS DISTINCT FROM :cap)"""),
                 params,
             )
             changed = bool(updated.rowcount)

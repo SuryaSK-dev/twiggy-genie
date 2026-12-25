@@ -28,6 +28,7 @@ from app.genie.memory import (
     usual,
 )
 from app.genie.selection import (
+    CLEAR_LIMIT,
     Constraints,
     Selection,
     exclusions,
@@ -164,25 +165,29 @@ async def turn(
         r"make (?:it|that)|less spicy|milder|more spicy|spicier|not spicy)\b",
         word,
     )
-    if edit is not None and await run_in_threadpool(invalidate_preview, uid):
+    clear_limit = word in CLEAR_LIMIT and "?" not in message
+    if (
+        edit is not None
+        and not clear_limit
+        and await run_in_threadpool(invalidate_preview, uid)
+    ):
         yield "review_closed", {}
     scoped = floor([clean(message, credential)])
     scope = "session"
-    if word == "reset temporary restrictions":
+    if clear_limit and word == "reset temporary restrictions":
         scope = "reset"
     elif "for this order" in word:
         scope = "order"
     elif "today" in word:
         scope = "today"
-    explicit_limit = bool(
-        re.search(
-            r"\b(?:under|below|within|up to|max(?:imum)?|budget|at most|less than|no more than)\b",
-            word,
-        )
-    )
-    budget = scoped.max_total_paise if explicit_limit or "?" not in message else None
     epoch, active_diet, allergies, changed = await run_in_threadpool(
-        start_turn, uid, scoped.diet, scoped.allergens, scope, budget, explicit_limit
+        start_turn,
+        uid,
+        scoped.diet,
+        scoped.allergens,
+        scope,
+        scoped.max_total_paise,
+        clear_limit,
     )
     if changed:
         yield "review_closed", {}
@@ -198,8 +203,6 @@ async def turn(
         return
     if scope == "reset":
         recall_cache_clear(uid)
-        await run_in_threadpool(invalidate_preview, uid)
-        yield "review_closed", {}
         yield (
             "token",
             {"text": "Temporary restrictions cleared. Your profile rules still apply."},
@@ -246,6 +249,11 @@ async def turn(
         "assistant": "",
         "results": [],
     }
+    if clear_limit:
+        entry["assistant"] = "Chat limit cleared. Your profile budget still applies."
+        remember(uid, entry)
+        yield "token", {"text": entry["assistant"]}
+        return
     async for kind, data in _turn(
         uid,
         credential,

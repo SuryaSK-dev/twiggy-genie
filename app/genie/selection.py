@@ -25,6 +25,7 @@ CUISINES = (
     "Biryani",
 )
 NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4}
+CLEAR_LIMIT = {"no limit", "remove the limit", "reset temporary restrictions"}
 
 
 @dataclass(frozen=True)
@@ -279,13 +280,20 @@ def floor(messages: list[str], *, local_item: bool = False) -> Constraints:
             int(v) for v in re.findall(r"\b(\d{1,5})\s*(?:mins?|minutes?)\b", text)
         )
         text = re.sub(r"\b\d+\s*(?:mins?|minutes?)\b", "", text)
+        if text.strip(" .!") in CLEAR_LIMIT:
+            caps.clear()
         for value in re.findall(
-            r"(?:under|below|within|up to|max(?:imum)?|budget(?: of| is)?|at most|less than|no more than|₹|\brs\.?|\binr)\s*(?:rs\.?|₹|inr)?\s*(\d{1,9})\b",
+            r"\b(?:under|below|within|up to|max(?:imum)?|budget|limit|at most|less than|no more than)\b"
+            r"(?: of| is| to)?\s*[:=]?\s*(?:rs\.?|₹|inr)?\s*(\d{1,9})\b",
             text,
         ):
             caps.append(int(value) * 100)
         caps.extend(
-            int(v) * 100 for v in re.findall(r"\b(\d{1,9})\s*(?:rs|rupees|inr)\b", text)
+            int(v) * 100
+            for v in re.findall(
+                r"\b(\d{1,9})\s*(?:rs|rupees|inr)?\s+(?:max(?:imum)?|budget|limit)\b",
+                text,
+            )
         )
         allergens, veg, _ = exclusions(text)
         avoid.update(allergens)
