@@ -1,3 +1,4 @@
+import os
 from dataclasses import asdict
 
 from fastapi import FastAPI, HTTPException, Request
@@ -17,6 +18,11 @@ from app.web_origins import configure_cors
 
 app = FastAPI(title="Twiggy Commerce", lifespan=lifespan)
 configure_cors(app)
+
+
+@app.get("/version")
+def version() -> dict[str, str]:
+    return {"commit": os.getenv("RENDER_GIT_COMMIT") or "unknown"}
 
 
 @app.get("/ping")

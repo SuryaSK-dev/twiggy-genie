@@ -1,6 +1,7 @@
 """Run only against a Twiggy simulator. Creates and cancels one test order."""
 
 import asyncio
+import json
 import sys
 from urllib.parse import urlsplit
 
@@ -9,7 +10,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 
-async def flow(base: str) -> int:
+async def flow(base: str, *, demo: bool = False) -> int:
     step = "BASE_URL"
     try:
         parsed = urlsplit(base)
@@ -53,6 +54,25 @@ async def flow(base: str) -> int:
                 ClientSession(reader, writer) as session,
             ):
                 await session.initialize()
+                if demo:
+                    step = "tools/list"
+                    tools = (await session.list_tools()).tools
+                    if len(tools) != 8:
+                        raise ValueError
+                    for tool in tools:
+                        if not tool.inputSchema or not tool.outputSchema:
+                            raise ValueError
+                        print(
+                            tool.name,
+                            json.dumps(
+                                {
+                                    "input": tool.inputSchema,
+                                    "output": tool.outputSchema,
+                                },
+                                sort_keys=True,
+                            ),
+                        )
+                    print("PASS tools/list (8 input and output schemas)")
 
                 async def call(name: str, **params) -> dict:
                     nonlocal step
@@ -69,6 +89,19 @@ async def flow(base: str) -> int:
                 dish = next(d for d in menu["dishes"] if d["eligible"])
                 await call("add_to_cart", dish_id=dish["id"])
                 cart = await call("view_cart")
+                if demo:
+                    step = "reject invalid confirmation"
+                    bad = await session.call_tool(
+                        "place_order",
+                        {"confirmation_id": "00000000-0000-0000-0000-000000000000"},
+                    )
+                    if (
+                        not bad.isError
+                        or (bad.structuredContent or {}).get("code")
+                        != "INVALID_CONFIRMATION"
+                    ):
+                        raise ValueError
+                    print("PASS place_order rejected INVALID_CONFIRMATION")
                 preview = await call("preview_order")
                 step = "simulated approval"
                 if not (
@@ -85,6 +118,13 @@ async def flow(base: str) -> int:
                 order = await call(
                     "place_order", confirmation_id=preview["confirmation_id"]
                 )
+                if demo:
+                    replay = await call(
+                        "place_order", confirmation_id=preview["confirmation_id"]
+                    )
+                    if replay["order_id"] != order["order_id"]:
+                        raise ValueError
+                    print("PASS replay returned the same order")
                 await call("track_order", order_id=order["order_id"])
                 cancelled = await call("cancel_order", order_id=order["order_id"])
                 if cancelled["status"] != "CANCELLED":
