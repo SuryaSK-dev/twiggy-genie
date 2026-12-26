@@ -320,11 +320,12 @@ def floor(messages: list[str], *, local_item: bool = False) -> Constraints:
             text,
         ):
             caps.append(int(value) * 100)
-        # A standalone amount or a spending phrase, never a generic price mention.
+        # The lead-in distinguishes spending from price observations. Allow
+        # arbitrary trailing preferences without matching part of a number.
         amount = re.search(
             r"(?:^|,\s*|\b(?:for|i have)\s+)"
             r"(?:(?:₹|rs\.?|inr)\s*(\d{1,9})|(\d{1,9})\s*(?:rs|rupees|inr))"
-            r"(?=\s*(?:[.!]?$|,|with\b|and\b|for\b))",
+            r"\b(?!\.\d)",
             text.strip(),
         )
         if amount:

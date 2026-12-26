@@ -752,16 +752,40 @@ async def test_model_allergy_carries_forward(chat, account):
         "dinner, 300 rupees",
         "upto 300",
         "not more than 300",
+        "can I get biryani for ₹300?",
+        "biryani for ₹300 please",
+        "biryani for ₹300 in 30 minutes",
+        "something for ₹300 that is veg",
+        "lunch for 300 rs today",
     ],
 )
 def test_budget_wording(phrase):
     assert floor([phrase]).max_total_paise == 30000
 
 
-@pytest.mark.parametrize("phrase", ["this dish is 600 rs", "why is it ₹300?"])
+@pytest.mark.parametrize(
+    "phrase", ["this dish is 600 rs", "why is it ₹300?", "it costs ₹300"]
+)
 def test_cost_observation(phrase):
     assert floor([phrase]).max_total_paise is None
     assert floor(["under 250", phrase]).max_total_paise == 25000
+
+
+@pytest.mark.anyio
+async def test_currency_question_persists_budget(chat, account):
+    user = account()
+    for message in ("can I get biryani for ₹300?", "it costs ₹600"):
+        await chat(user, message, Proposal(text="Checking"))
+        with connect() as db:
+            assert (
+                db.scalar(
+                    text(
+                        "SELECT order_limit_paise FROM genie_sessions WHERE user_id=:u"
+                    ),
+                    {"u": user[1]},
+                )
+                == 30000
+            )
 
 
 @pytest.mark.anyio
