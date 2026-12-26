@@ -202,18 +202,21 @@ EXCLUSION = re.compile(
 def restriction_only(message: str) -> bool:
     """A preference update doesn't authorize acting on a previous food request."""
     text = message.casefold().replace("’", "'").strip(" .!?")
-    text = re.sub(r"^please\s+|\s+please$|\bfor this order\b,?", "", text).strip()
-    if re.search(
-        r"\b(?:order|get me|bring|add|send|find|suggest|recommend|i want|i need|"
-        r"breakfast|lunch|dinner|snacks?|meal|checkout)\b",
-        text,
-    ):
-        return False
+    text = " ".join(text.split())
+    text = re.sub(r"^(?:also|oh and|please|for this order,?) ", "", text)
+    text = re.sub(r" (?:please|for this order)$", "", text)
     text = re.sub(r"^(?:i'm|i am|i have|my diet is|i follow|i eat|i)\s+", "", text)
+    # Unlike extraction in exclusions(), this guard must consume the entire turn.
+    item = r"(?:tree nuts?|[a-z_]+)"
+    items = rf"{item}(?: (?:and|or) {item})*"
     return bool(
-        EXCLUSION.match(text)
-        or re.match(
-            r"^(?:dislike|hate|don't like|do not like|prefer not to eat|avoid)\b", text
+        re.fullmatch(
+            r"(?:no|without|avoid|exclude|do not include|bina|"
+            r"(?:can'?t|cannot|don'?t|do not) (?:eat|have)|"
+            r"(?:allergic|intolerant|allergy|allergies)(?: to)?|"
+            r"dislike|hate|don't like|do not like|prefer not to eat)"
+            rf":? (?:any |all |the |a |my |these )?{items}",
+            text,
         )
         or re.fullmatch(
             r"(?:a |only |strict(?:ly)? )?(?:non[ -]?veg(?:etarian)?|vegetarian|veg|jain|eggetarian)"
@@ -221,7 +224,7 @@ def restriction_only(message: str) -> bool:
             text,
         )
         or re.fullmatch(
-            r"[\w -]+(?:[ -]free| allergy| intolerant| intolerance| nahi| mat dalo)",
+            rf"(?:a )?{items}(?:[ -]free| allergy| intolerant| intolerance| nahi| mat dalo)",
             text,
         )
     )
