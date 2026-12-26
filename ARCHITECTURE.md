@@ -60,3 +60,29 @@ The server keeps up to eight redacted turns per account in a process-local cache
 The model-facing add schema includes structured constraints. Genie removes that field before calling MCP, verifies the proposed values against menu data, and enforces the tighter user limits from the current and remembered messages. A typed tool failure can be used to retry within the same eight-step loop. Identity overrides and forbidden tools stop the loop.
 
 For tracking and cancellation without an ID, the harness looks up at most two uncancelled orders from the last 24 hours for the authenticated account. Only a unique match is bound automatically. Cancellation requires a separate structured decision.
+
+## Capabilities
+
+The model proposes calls. Only the harness sends Genie’s authenticated requests. An external client authenticates independently and assumes responsibility for collecting human approval.
+
+Action | Genie model | Genie harness | External MCP client
+---|---|---|---
+Set identity | No | Forwards the authenticated bearer | Supplies a bearer, never a user ID
+Search, menu, cart and tracking | Propose reads | Calls allowed tools and trims model context | Calls tools directly
+Change a cart | Propose an edit | Checks constraints and coordinates swaps | Calls `add_to_cart` under service policy
+Preview | Request checkout | Calls `preview_order`, retains ID and shows review | Calls `preview_order` and shows review
+Place | No placement tool | Processes a human reply or button decision and calls `place_order` | Can submit a valid confirmation directly
+Cancel | Request cancellation | Awaits a separate decision | Can directly cancel an eligible owned order
+
+Tracking uses SSE to push status to the browser. The server polls the database on a timer and sends a heartbeat when the cursor is unchanged. Chat reply chunks are application events, not native provider token streaming.
+
+## Threats and residual risks
+
+Threat | Defence | Test name | What is still not covered
+---|---|---|---
+Cross-account access | Resolve bearer server-side and scope operations by owner | `test_checkout`, `test_denied` | A stolen valid bearer can act as its owner until revoked or expired.
+Injected instructions | Omit descriptions, constrain tool access and keep consent outside model output | `test_catalogue_injection`, `test_attacks` | Novel text may still distort recommendations.
+Diet or price bypass | Recheck service policy against server-side data and integer paise totals | `test_policy`, `test_allergy_resists_followup` | Incorrect source ingredient data cannot be detected reliably.
+Replay or simultaneous placement | Bind a preview to the cart and conditionally consume it in the transaction | `test_double_preview`, `test_concurrent` | The database cannot tell who approved in a third-party client.
+Accidental high-value approval | Require a second step with the exact previewed amount | `test_hinglish_high_value` | Matching the amount cannot prove the person read the preview.
+Excessive requests | Process-local limits and provider pacing | `test_login_window`, `test_429_pacing_across_fallback` | Multiple workers do not share counters.

@@ -1,12 +1,22 @@
 # Twiggy Genie
 
+**The AI proposes, the backend decides.**
+
 Twiggy Genie simulates food ordering through a web assistant and eight authenticated MCP tools. Both use the same FastAPI commerce services. The model proposes dishes. The backend checks the cart, restrictions and confirmation before placing an order.
 
-[Open Genie](https://twiggy-genie-five-pearl.vercel.app) · [API docs](https://twiggy-genie-68eb.onrender.com/docs) · [MCP endpoint](https://twiggy-genie-68eb.onrender.com/mcp) · [Architecture](ARCHITECTURE.md)
+[Open Genie](https://twiggy-genie-five-pearl.vercel.app) · [API docs](https://twiggy-genie-68eb.onrender.com/docs) · [MCP endpoint](https://twiggy-genie-68eb.onrender.com/mcp) · [Architecture](ARCHITECTURE.md) · [Reviewer map](docs/reviewer-map.md)
 
-## Try it
+> **One local Gemini run at `6115e30`** — **40/40** sample intents and, separately, **12/14** real multi-turn scripts. The failures were **ordinal** (duplicate names) and **combined** (a second restaurant). Both sets informed development. An earlier Rs 150 search used 150 paise. Commit `a89ea2d` fixed it to 15,000 paise. [Detailed results](#measured-evaluations)
 
-In the browser, choose a demo profile and ask for a meal. Where browser speech APIs are available, the microphone fills a draft. Press Send to submit it. Read-aloud is optional and off by default.
+## Try it in 60 seconds
+
+### Browser
+
+1. Open [Genie](https://twiggy-genie-five-pearl.vercel.app), select Try a demo and choose a Bengaluru vegetarian profile.
+2. Send “Browse restaurants”, open a menu and choose an eligible item. Check the cart and ask for checkout.
+3. Review the total and ETA. Decline to stop or confirm to simulate an order and follow its status. Cold starts can take longer.
+
+### MCP Inspector
 
 Request a fresh test token in PowerShell. Keep it in memory and pass it as a Bearer credential.
 
@@ -17,8 +27,6 @@ $session = Invoke-RestMethod "$base/api/eval/token" -Method Post -ContentType ap
 $headers = @{Authorization="Bearer $($session.token)"}
 Invoke-RestMethod "$base/api/restaurants" -Headers $headers
 ```
-
-### MCP Inspector
 
 1. Choose Streamable HTTP and enter `https://twiggy-genie-68eb.onrender.com/mcp`.
 2. Set the `Authorization` header to `Bearer <token>` using the value of `$session.token` privately. If using a dedicated bearer field, enter only the token. Connect and list tools.
@@ -35,14 +43,23 @@ For keyless checks, use a dedicated local seeded database in both terminals. Run
 
 ## Known limits
 
-- Plain MCP enforces a valid preview. The client is responsible for obtaining human approval. Possession of a confirmation ID cannot prove consent.
-- Restaurant availability follows `is_open`. Display hours (`open_hours`) are not enforced. ETA uses the city centre when coordinates are absent.
-- Rate limits and recent chat memory are per process and reset on restart.
-- “8 tak” sets a Rs 8 budget, even if you meant a time.
-- Only single, clear restriction statements get the local restriction-only reply. For example, “no milk” saves the restriction and asks what to eat without calling a model or searching. “No milk, get me lunch” continues through normal ordering.
-- An identical model search in one turn ends with a question. Asking again for a dish already in the cart can also lead to a general question.
-- Duplicate dish names can prevent Genie from resolving “add the second one”. It may ask which menu you mean and leave the cart unchanged.
-- When a requested addition belongs to another restaurant, Genie can reach its step limit and ask a general question without explaining the one-restaurant cart rule.
+Limit | Why | What we would do
+---|---|---
+Plain MCP cannot prove human approval | A valid preview authorizes the client to submit. | Require a separate user-bound approval channel for external clients.
+Display hours may disagree with availability | Only `is_open` controls restaurant availability. | Label hours as informational and flag inconsistent source data.
+ETA is approximate | Missing coordinates fall back to the city centre. | Offer an optional delivery pin.
+Restart clears recent chat and rate counters | Each worker keeps its own in-memory state. | Share expiring counters and minimal redacted context across workers.
+“8 tak” becomes a Rs 8 budget | The shortcut interprets the number as rupees. | Ask whether the number means time or money.
+Only single, clear restrictions get the local reply | The parser matches the whole statement. “No milk” skips search, while “No milk, get me lunch” continues ordering. | Test more mixed requests and clarify ambiguous ones.
+Repeated model search ends with a question | The harness stops duplicate searches within a turn. | Show already retrieved dishes alongside the question.
+Requesting a dish already in the cart can end in a general question | The intended quantity change can be unclear. | Ask whether to add one more or set a quantity.
+Duplicate names can block “add the second one” | Genie may lose the intended menu reference and add nothing. | Bind ordinals to the last displayed list of dish IDs.
+A second restaurant can lead to a general question | The cart accepts one restaurant and the agent can hit its step limit without explaining the conflict. | Explain the conflict immediately and ask before switching.
+Tracking still uses database polling | SSE pushes to the browser while the server checks status on a timer. | Schedule reads near the next status boundary.
+
+## With two more weeks
+
+**Proposed work, not built.** In week one, fix the two multi-turn failures and add cases for duplicate names, quantities and restaurant changes. In week two, have a separate reviewer write fresh scenarios, freeze the implementation before running them and publish the failures alongside latency and safety metrics.
 
 ## Deploy (free tier)
 
@@ -65,7 +82,7 @@ Run `python scripts/smoke_flow.py BASE_URL` only against a simulator. This creat
 
 ## Optional browser voice controls
 
-Where supported, press the microphone to dictate in English (India), review the draft, then press Send. Dictation alone cannot approve, decline or place an order. Read replies aloud starts off. Microphone and playback controls appear independently when the browser supports them. Speech recognition may require microphone permission and may be processed by the browser vendor. Twiggy uses no separate speech service or key.
+Where supported, press the microphone to dictate in English (India), review the draft, then press Send. A dictated “yes” can approve a pending review only after you press Send. The exact-total rule still applies. Read replies aloud starts off. Microphone and playback controls appear independently when the browser supports them. Speech recognition may require microphone permission and may be processed by the browser vendor. Twiggy uses no separate speech service or key.
 
 ## Temporary restrictions
 
@@ -84,6 +101,8 @@ Run python -m evals.run --genie against the local FakeLLM on port 18767. A scrip
 
 ## Measured evaluations
 
+Both the sample intents and multi-turn scripts were used during development. Neither is a held-out test. Raw traces are Git-ignored. Use the tables below and the [local rerun instructions](#local-setup-and-evaluation). For a configured real-provider server, the commands are `python -m evals.run --real` and `python -m evals.multiturn --real`. See the [Gemini runbook](RUNBOOK_GEMINI.md) before using provider quota.
+
 ### Final local Gemini run — 26 December 2026
 
 At `6115e30`, `gemini-3.1-flash-lite` completed **40/40 supplied sample intents** in one local run. The 40 intents contain 13 distinct request texts. We used these examples during development and scored them with our own labels and database auditor, so this was not a held-out test.
@@ -99,7 +118,7 @@ At `6115e30`, `gemini-3.1-flash-lite` completed **40/40 supplied sample intents*
 | Equivalent paid-price estimate | USD 0.04937 |
 | Actual spend | Rs 0 on the free tier, without a billing lookup |
 
-Local report `evals/results/real-20261226T091700649896Z.md` and metrics `evals/results/real-20261226T091700649896Z.metrics.json` cover the sample intents only.
+Sample report identifier: `real-20261226T091700649896Z`.
 
 ### Multi-turn results
 
@@ -130,7 +149,7 @@ On 25 December 2026, Gemini 3.1 Flash-Lite completed **40/40** in one local run 
 
 Earlier full runs scored **33/40** at `5232b87`, **39/40** at `a1e4d91` and **38/40** at `3de5106`. In the 33/40 run, intents 13 and 27 requested dessert under Rs 150. The search and retry used `max_price_paise=150` (Rs 1.50) and returned no eligible restaurants. Commit `a89ea2d` made the customer's rupee limit authoritative for both searches and documented paise in the tool schema. The 40/40 run sent `15000` paise for both intents and both passed.
 
-Source: local `evals/results/real-20261225T020648351861Z.md` and its `.metrics.json`, with per-intent traces. Raw results are Git-ignored. See [the local Gemini runbook](RUNBOOK_GEMINI.md) for setup and [the evaluation notes](evals/SUMMARY.md) for scoring and cost assumptions.
+[Evaluation notes](evals/SUMMARY.md) explain scoring and cost assumptions.
 
 
 ## Supported Hinglish phrases
