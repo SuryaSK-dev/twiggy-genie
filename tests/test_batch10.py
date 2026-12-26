@@ -125,7 +125,7 @@ async def test_warning(chat, account):
         account(),
         "find dessert",
         Proposal("search_restaurants"),
-        Proposal("search_restaurants"),
+        Proposal("search_restaurants", {"offset": 0, "limit": 50}),
         Proposal(text="Here are the choices."),
     )
     text = "".join(e["text"] for k, e in events if k == "token")
@@ -189,3 +189,24 @@ async def test_single_dish_diet_survives_followup(chat, account, phrase):
     assert not view_cart(user[1])["items"]
     assert floor([phrase, "next"]).diet == phrase.split()[0].lower()
     assert floor(["order " + phrase + " and Chicken 65"]).diet == "nonveg"
+
+
+@pytest.mark.anyio
+async def test_duplicate_search_stops_before_mcp(chat, account):
+    search = Proposal("search_restaurants", {"query": "biryani"})
+    events, _ = await chat(
+        account(city="Hyderabad", diet="nonveg"),
+        "biryani for ₹300 please",
+        search,
+        Proposal("view_cart"),
+        search,
+        Proposal(text="Should not reach this reply"),
+    )
+    assert (
+        sum(k == "tool_call" and d["name"] == "search_restaurants" for k, d in events)
+        == 1
+    )
+    reply = dict(events)["token"]
+    assert reply["action"] == "must_clarify" and reply["reason"] == "STEP_LIMIT"
+    assert "biryani" in reply["text"] and "budget" in reply["text"]
+    assert reply["text"].count("?") == 1

@@ -668,6 +668,7 @@ async def _turn(
         searched = False
         candidates: list[str] = []
         seen_menus: set[str] = set()
+        searches: list[dict] = []
         retries = 0
         recovering = False
         filters: dict = {}
@@ -929,8 +930,20 @@ async def _turn(
                 spec = {"invalid": True}
             past = [turn["user"] for turn in previous]
             bounds = floor(past + [message])
-            if name == "search_restaurants" and bounds.max_total_paise is not None:
-                args["max_price_paise"] = bounds.max_total_paise
+            if name == "search_restaurants":
+                if bounds.max_total_paise is not None:
+                    args["max_price_paise"] = bounds.max_total_paise
+                if not automatic and args in searches:
+                    term = args.get("query") or args.get("cuisine") or message
+                    label = clean(str(term), credential)
+                    yield "token", {
+                        "action": "must_clarify",
+                        "reason": "STEP_LIMIT",
+                        "text": f"No matching dish found for “{label}” within your current rules. "
+                        "Would you like to try another dish or budget?",
+                    }
+                    break
+                searches.append(args.copy())
             changing = (
                 name == "add_to_cart"
                 and args.get("mode", "add") in ("add", "set")
