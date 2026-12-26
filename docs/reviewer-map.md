@@ -37,7 +37,7 @@ Requirement | Where in code | Test name | How to check
 ---|---|---|---
 Authenticated Streamable HTTP | `app/spike.py` | `test_denied` | Try connecting without a valid bearer.
 Eight typed tools | `app/mcp_tools.py` | `test_catalogue_and_inputs`, `test_mcp_integer_compat` | Inspect tool schemas and rejected arguments. Quantity and price caps accept integral representations.
-End-to-end order | `scripts/mcp_demo.py`, `scripts/smoke_flow.py` | `test_checkout` | Follow the Inspector sequence above. Screenshots are missing.
+End-to-end order | `scripts/mcp_demo.py`, `scripts/smoke_flow.py` | `test_checkout` | Follow the Inspector sequence above. Screenshots: [tools](evidence/01-tools.png), [preview](evidence/02-preview.png), [order tracking](evidence/03-track.png).
 
 ## Agent quality · 20
 
