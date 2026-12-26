@@ -780,3 +780,28 @@ async def test_missing_constraints_retry(chat, account):
     assert "MISSING_CONSTRAINTS" in model.contexts[-1] and "D0618" in model.contexts[-1]
     assert "constraints" in model.contexts[-1]
     assert allowed["cart_update"]["total_paise"] == 27200
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        ("I don't have time, order me biryani", []),
+        ("I don't have any preference", []),
+        ("we can't have a long wait", []),
+        ("I can't have milk", ["dairy"]),
+        ("I don't have peanuts", ["peanut"]),
+    ],
+)
+async def test_have_reaches_agent(chat, account, message, expected):
+    user = account()
+    events, model = await chat(user, message, Proposal(text="Continuing"))
+    assert model.contexts and events["token"]["text"] == "Continuing"
+    with connect() as db:
+        assert (
+            db.scalar(
+                text("SELECT session_allergens FROM genie_sessions WHERE user_id=:u"),
+                {"u": user[1]},
+            )
+            == expected
+        )

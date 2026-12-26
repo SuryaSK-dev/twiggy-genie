@@ -186,7 +186,7 @@ ALIASES = {
 FILLERS = {"any", "all", "the", "a", "my", "these"}
 EXCLUSION = re.compile(
     r"\b(?:(?P<avoid>no|without|avoid|exclude|do not include|bina)|"
-    r"(?P<eat>(?:can'?t|cannot|don'?t|do not) (?:eat|have))|"
+    r"(?:can'?t|cannot|don'?t|do not) (?P<verb>eat|have)|"
     r"(?P<medical>(?:allergic|intolerant)(?: to)?|allerg(?:y|ies)(?: to)?))"
     r":?\s+(?:(?:any|all|the|a|my|these)\s+)*(?P<food>non[ -]?veg|[a-z_]+)\b"
 )
@@ -222,7 +222,7 @@ def exclusions(text: str) -> tuple[set[str], bool, bool]:
             continue
         if not m["medical"] and food in {"meat", "non veg", "nonveg", "non-veg"}:
             veg = True
-        if m["eat"]:
+        if m["verb"]:
             clause = re.split(
                 r"[,;.!?\n]|\b(?:but|instead|and (?:order|add|get|bring))\b",
                 text[m.start("food") :],
@@ -233,7 +233,8 @@ def exclusions(text: str) -> tuple[set[str], bool, bool]:
                 if include(term, False):
                     known = True
             if (
-                not known
+                m["verb"] == "eat"
+                and not known
                 and food
                 not in {"meat", "non veg", "non-veg", "nonveg", "allergy", "allergies"}
                 and "delivered" not in clause
