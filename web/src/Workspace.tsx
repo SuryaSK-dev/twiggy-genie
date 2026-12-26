@@ -47,6 +47,13 @@ type Post = {
   options?: Option[];
 };
 const empty: Cart = { items: [], total_paise: 0 };
+
+function replyText(text: string) {
+  return text.split(/\*\*([^*\n]+)\*\*/g).map((part, index) =>
+    index % 2 ? <strong key={index}>{part}</strong> : part,
+  );
+}
+
 function Options({
   items,
   send,
@@ -569,7 +576,7 @@ export default function Workspace({
                     <div key={i} className={"post " + m.kind}>
                       {m.kind === "tool" && <Activity size={15} />}
                       {m.kind === "bot" && <Sparkles size={17} />}
-                      {m.text}
+                      {m.kind === "bot" ? replyText(m.text) : m.text}
                     </div>
                   ),
                 )}
