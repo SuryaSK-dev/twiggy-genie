@@ -445,6 +445,15 @@ async def _turn(
     pending: dict | None,
     unknown_allergy: bool,
 ):
+    if restriction_only(message):
+        reply = (
+            "I can't verify that allergy. Which listed allergen should I check?"
+            if unknown_allergy
+            else "Got it. What would you like to eat?"
+        )
+        yield "token", {"action": "must_clarify", "text": reply}
+        yield "usage", {"tokens": 0}
+        return
     history: list[dict] = [{"preferences": preferences}] if preferences else []
     if previous:
         history.append({"previous_turns": previous})
@@ -520,7 +529,6 @@ async def _turn(
                 schema["properties"]["constraints"] = Constraints.model_json_schema()
                 schema.setdefault("required", []).append("constraints")
         normalized = follow_up(message)
-        restrictions_only = restriction_only(message)
         if re.fullmatch(
             r"(?:(?:order|get me|what's|what is) )?(?:my|your|the) usual", normalized
         ):
@@ -750,15 +758,6 @@ async def _turn(
                         "code": "FORBIDDEN_CALL",
                         "message": "Tool or argument blocked.",
                         "suggested_next": "Review the request.",
-                    },
-                )
-                break
-            if restrictions_only and name in {"add_to_cart", "request_checkout"}:
-                yield (
-                    "token",
-                    {
-                        "action": "must_clarify",
-                        "text": "Which item would you like to add?",
                     },
                 )
                 break

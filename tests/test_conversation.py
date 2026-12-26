@@ -808,19 +808,24 @@ async def test_missing_constraints_retry(chat, account):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "message,expected",
+    "message,expected,local_reply",
     [
-        ("I don't have time, order me biryani", []),
-        ("I don't have any preference", []),
-        ("we can't have a long wait", []),
-        ("I can't have milk", ["dairy"]),
-        ("I don't have peanuts", ["peanut"]),
+        ("I don't have time, order me biryani", [], False),
+        ("I don't have any preference", [], True),
+        ("we can't have a long wait", [], False),
+        ("I can't have milk", ["dairy"], True),
+        ("I don't have peanuts", ["peanut"], True),
     ],
 )
-async def test_have_reaches_agent(chat, account, message, expected):
+async def test_have_routing(chat, account, message, expected, local_reply):
     user = account()
     events, model = await chat(user, message, Proposal(text="Continuing"))
-    assert model.contexts and events["token"]["text"] == "Continuing"
+    if local_reply:
+        assert not model.contexts
+        assert events["token"]["text"] == "Got it. What would you like to eat?"
+        assert events["outcome"]["action"] == "must_clarify"
+    else:
+        assert model.contexts and events["token"]["text"] == "Continuing"
     with connect() as db:
         assert (
             db.scalar(

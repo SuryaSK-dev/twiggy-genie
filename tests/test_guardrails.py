@@ -183,7 +183,7 @@ async def test_catalogue_injection(account, restaurant):
 async def test_restriction_only(account, phrase):
     user = account()
     await run(user, "biryani for ₹300 please", Proposal(text="Which dish?"))
-    events, _ = await run(
+    events, contexts = await run(
         user,
         phrase,
         Proposal("search_restaurants"),
@@ -192,8 +192,10 @@ async def test_restriction_only(account, phrase):
         Proposal("request_checkout"),
     )
     untouched(user[1])
-    assert any(k == "search_trace" for k, _ in events)
-    assert "Which item" in dict(events)["token"]["text"]
+    assert not contexts
+    assert not any(k in {"tool_call", "search_trace", "preview"} for k, _ in events)
+    assert dict(events)["token"]["text"] == "Got it. What would you like to eat?"
+    assert dict(events)["outcome"]["action"] == "must_clarify"
     if "milk" in phrase:
         with connect() as db:
             assert "dairy" in db.scalar(
@@ -207,9 +209,10 @@ async def test_restriction_only_checkout(account):
 
     user = account()
     add_to_cart(user[1], "D0618")
-    events, _ = await run(user, "I'm vegetarian", Proposal("request_checkout"))
+    events, contexts = await run(user, "I'm vegetarian", Proposal("request_checkout"))
+    assert not contexts
     assert "preview" not in dict(events)
-    assert "Which item" in dict(events)["token"]["text"]
+    assert dict(events)["token"]["text"] == "Got it. What would you like to eat?"
 
 
 async def test_restriction_plus_request(account):

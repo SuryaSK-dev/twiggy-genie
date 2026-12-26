@@ -353,7 +353,7 @@ async def test_structured_outcomes(free, account, monkeypatch, reply, expected):
     mock_provider(monkeypatch, [tool("get_menu", restaurant_id="R025"), reply])
     async with client(free, token) as c:
         action, calls = await real_turn(
-            c, free, "I am allergic to dairy", Counter(), {}
+            c, free, "I am allergic to dairy, get me dinner", Counter(), {}
         )
     assert action == expected and calls == 1
     assert not view_cart(uid)["items"]
