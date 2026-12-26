@@ -181,7 +181,8 @@ async def turn(
         and await run_in_threadpool(invalidate_preview, uid)
     ):
         yield "review_closed", {}
-    scoped = floor([clean(message, credential)])
+    sanitized = clean(message, credential)
+    scoped = floor([sanitized])
     scope = "session"
     if clear_limit and word == "reset temporary restrictions":
         scope = "reset"
@@ -200,11 +201,12 @@ async def turn(
     )
     if changed:
         yield "review_closed", {}
-    if exclusions(word)[2]:
+    _, _, food = exclusions(sanitized)
+    if food:
         yield (
             "token",
             {
-                "text": "If it's an allergy, say 'allergic to <food>'. Otherwise tell me what to order.",
+                "text": f"If it's an allergy, say 'allergic to {food}'. Otherwise tell me what to order.",
                 "action": "must_clarify",
             },
         )

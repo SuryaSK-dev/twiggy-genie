@@ -68,7 +68,7 @@ async def test_unmapped_allergy_stops_add(chat, account, phrase):
     if phrase == "I can't eat celery":
         assert (
             events["token"]["text"]
-            == "If it's an allergy, say 'allergic to <food>'. Otherwise tell me what to order."
+            == "If it's an allergy, say 'allergic to celery'. Otherwise tell me what to order."
         )
     else:
         assert events["token"]["text"].count("?") == 1

@@ -192,8 +192,8 @@ EXCLUSION = re.compile(
 )
 
 
-def exclusions(text: str) -> tuple[set[str], bool, bool]:
-    """Return persistent allergens, vegetarian intent and a turn-only question."""
+def exclusions(text: str) -> tuple[set[str], bool, str | None]:
+    """Return allergens, vegetarian intent and the first food needing clarification."""
     text = (
         text.casefold()
         .replace("’", "'")
@@ -201,7 +201,8 @@ def exclusions(text: str) -> tuple[set[str], bool, bool]:
         .replace("tree nut", "tree_nut")
     )
     found: set[str] = set()
-    veg = clarify = False
+    veg = False
+    clarify: str | None = None
 
     def include(raw: str, explicit: bool) -> bool:
         word = allergen(raw)
@@ -239,7 +240,7 @@ def exclusions(text: str) -> tuple[set[str], bool, bool]:
                 not in {"meat", "non veg", "non-veg", "nonveg", "allergy", "allergies"}
                 and "delivered" not in clause
             ):
-                clarify = True
+                clarify = clarify or food
         else:
             include(food, bool(m["medical"]) or (bool(m["avoid"]) and food == "sesame"))
         tail = text[m.end() :]

@@ -522,11 +522,14 @@ async def test_order_limit_survives_rest_and_checkout(genie, account):
 async def test_dislike_is_one_turn(genie, account):
     a, _ = account(diet="nonveg")
     async with client(genie, a) as c:
-        for phrase in ("I don't eat chicken", "I can't eat spicy food"):
+        for phrase, food in (
+            ("I don't eat chicken", "chicken"),
+            ("I can't eat spicy food", "spicy"),
+        ):
             result = await send(c, phrase)
             assert (
                 result["token"]["text"]
-                == "If it's an allergy, say 'allergic to <food>'. Otherwise tell me what to order."
+                == f"If it's an allergy, say 'allergic to {food}'. Otherwise tell me what to order."
             )
             assert not (await c.get("/api/genie/state")).json()[
                 "temporary_restrictions"
@@ -605,7 +608,7 @@ async def test_clarify_celery(genie, account):
         result = await send(c, "I can't eat celery")
         assert (
             result["token"]["text"]
-            == "If it's an allergy, say 'allergic to <food>'. Otherwise tell me what to order."
+            == "If it's an allergy, say 'allergic to celery'. Otherwise tell me what to order."
         )
         await send(c, "allergic to celery")
         assert "cart_update" not in await send(c, "add D0618")
