@@ -829,3 +829,29 @@ async def test_have_reaches_agent(chat, account, message, expected):
             )
             == expected
         )
+
+
+@pytest.mark.parametrize("phrase", ["300 ke andar", "300 tak", "300 ke tak"])
+def test_hinglish_budget(phrase):
+    assert floor([phrase]).max_total_paise == 30000
+
+
+@pytest.mark.parametrize(
+    "phrase", ["do you have biryani", "do not add that", "do", "ek"]
+)
+def test_not_hinglish_quantity(phrase):
+    from app.genie.selection import quantity_edit
+
+    assert quantity_edit(phrase) is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("phrase", ["kam teekha", "kam spicy"])
+async def test_hinglish_spice(chat, account, phrase):
+    from app.cart import add_to_cart
+
+    user = account()
+    add_to_cart(user[1], "D0618")
+    assert floor(["dinner " + phrase]).max_spice_level == 2
+    result, _ = await chat(user, phrase)
+    assert result["cart_update"]["items"][0]["id"] == "D0602"

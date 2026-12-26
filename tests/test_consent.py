@@ -613,3 +613,86 @@ async def test_clarify_celery(genie, account):
         await send(c, "allergic to celery")
         assert "cart_update" not in await send(c, "add D0618")
         assert not (await c.get("/api/cart")).json()["items"]
+
+
+@pytest.mark.anyio
+async def test_hinglish_consent(genie, account):
+    a, uid = account()
+    async with client(genie, a) as c:
+        await send(c, "add D0618")
+        cid = (await send(c, "checkout"))["preview"]["confirmation_id"]
+        for phrase in (
+            "haan?",
+            "haan ji?",
+            "nahi?",
+            "haan but wait",
+            "abhi nahi",
+            "nahi thanks",
+            "haan!",
+            "yes?",
+            "no?",
+        ):
+            events = await send(c, phrase)
+            assert "order_update" not in events and "review_closed" not in events
+            assert (await c.get("/api/genie/state")).json()["confirmation_id"] == cid
+        assert "review_closed" in await send(c, "nahi")
+        assert (await approve(c, cid)).status_code == 400
+        await send(c, "checkout")
+        assert (await send(c, " HAAN ji "))["order_update"]["status"] == "PLACED"
+        await send(c, "cancel my order")
+        assert (await send(c, "haan"))["order_update"]["status"] == "CANCELLED"
+        with connect() as db:
+            assert (
+                db.scalar(
+                    text(
+                        "SELECT count(*) FROM orders WHERE user_id=:u AND cancelled_at IS NOT NULL"
+                    ),
+                    {"u": uid},
+                )
+                == 1
+            )
+
+
+@pytest.mark.anyio
+async def test_hinglish_high_value(genie, account):
+    a, uid = account()
+    async with client(genie, a) as c:
+        await send(c, "add 8 D0618")
+        await send(c, "checkout")
+        for phrase in ("haan", "haan ji", "yes", "2175"):
+            assert (await send(c, phrase))["awaiting_consent"][
+                "state"
+            ] == "HIGH_VALUE_AWAITING_AMOUNT"
+        with connect() as db:
+            assert not db.scalar(
+                text("SELECT count(*) FROM orders WHERE user_id=:u"), {"u": uid}
+            )
+        assert (await send(c, "2176"))["order_update"]["status"] == "PLACED"
+        with connect() as db:
+            assert (
+                db.scalar(
+                    text(
+                        "SELECT acknowledged_total_paise FROM orders WHERE user_id=:u"
+                    ),
+                    {"u": uid},
+                )
+                == 217600
+            )
+
+
+@pytest.mark.anyio
+async def test_hinglish_edits(genie, account):
+    a, _ = account()
+    async with client(genie, a) as c:
+        await send(c, "add D0618")
+        await send(c, "checkout")
+        assert (await send(c, "isko do kar do"))["cart_update"]["total_paise"] == 54400
+        assert (await send(c, "isko ek kar do"))["cart_update"]["total_paise"] == 27200
+        await send(c, "300 ke andar, bina moongphali")
+        await send(c, "checkout")
+        blocked = await send(c, "isko do kar do")
+        assert "review_closed" in blocked and "cart_update" not in blocked
+        assert (await c.get("/api/cart")).json()["total_paise"] == 27200
+        assert (await c.get("/api/genie/state")).json()["temporary_restrictions"][
+            "allergens"
+        ] == ["peanut"]

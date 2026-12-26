@@ -33,7 +33,14 @@ NUMBERS = {
 }
 
 
+def spice_request(text: str) -> str:
+    return re.sub(r"\bkam\s+(?:teekha|spicy)\b", "less spicy", text, flags=re.IGNORECASE)
+
+
 def quantity_edit(text: str) -> int | None:
+    hindi = re.fullmatch(r"isko\s+(ek|do)\s+kar\s+do", text.casefold().strip(" .!?"))
+    if hindi:
+        return 1 if hindi[1] == "ek" else 2
     match = re.fullmatch(
         r"(?:make (?:it|that)|change (?:it|quantity) to) ([1-9][0-9]{0,5}|[a-z]+)",
         text.casefold().strip(" .!?"),
@@ -271,6 +278,7 @@ def floor(messages: list[str], *, local_item: bool = False) -> Constraints:
     low, high = 0, None
     diets = ["nonveg"]
     for index, original in enumerate(messages):
+        original = spice_request(original)
         # The last message during selection is the individual item being checked.
         scoped = original
         if not (local_item and index == len(messages) - 1) and DISH_MODIFIER.search(
@@ -333,7 +341,7 @@ def floor(messages: list[str], *, local_item: bool = False) -> Constraints:
         caps.extend(
             int(v) * 100
             for v in re.findall(
-                r"\b(\d{1,9})\s*(?:rs|rupees|inr)?\s+(?:max(?:imum)?|budget|limit)\b",
+                r"\b(\d{1,9})\s*(?:rs|rupees|inr)?\s+(?:max(?:imum)?|budget|limit|ke\s+andar|(?:ke\s+)?tak)\b",
                 text,
             )
         )

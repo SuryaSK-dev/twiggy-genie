@@ -71,3 +71,13 @@ On 25 December 2026, Gemini 3.1 Flash-Lite completed **40/40** in one local run 
 Earlier full runs on older code scored **33/40**, **39/40** and **38/40**. In the 33/40 run, intents 13 and 27 requested dessert under Rs 150. The search and retry used `max_price_paise=150` (Rs 1.50) and returned no eligible restaurants. Commit `a89ea2d` made the customer's rupee limit authoritative for both searches and documented paise in the tool schema. The 40/40 run sent `15000` paise for both intents and both passed.
 
 Source: local `evals/results/real-20261225T020648351861Z.md` and its `.metrics.json`, with per-intent traces. Raw results are Git-ignored. See [the local Gemini runbook](RUNBOOK_GEMINI.md) for setup and [the evaluation notes](evals/SUMMARY.md) for scoring and cost assumptions.
+
+
+## Supported Hinglish phrases
+
+- `300 ke andar`, `300 tak` and `300 ke tak` set a ₹300 cap. Substitute a whole rupee amount.
+- `kam teekha` and `kam spicy` mean less spicy. `bina X` excludes X, for example `bina moongphali` excludes peanuts.
+- For a single cart item, `isko ek kar do` sets quantity to one and `isko do kar do` sets it to two. English “do” alone has no quantity meaning.
+- For a pending decision, send exactly `haan` or `haan ji` to approve, or `nahi` to decline. Case and surrounding whitespace are ignored. Questions such as `haan?` do nothing. Above ₹2,000 the second step still requires confirmation of the exact total.
+
+These are specific shortcuts. Other Hinglish wording may be misunderstood.

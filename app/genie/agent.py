@@ -37,6 +37,7 @@ from app.genie.selection import (
     quantity_edit,
     requested_items,
     selection,
+    spice_request,
 )
 from app.policy import ALLERGENS, check
 
@@ -168,6 +169,7 @@ async def turn(
         message.strip(),
         flags=re.IGNORECASE,
     )
+    message = spice_request(message)
     word = follow_up(message)
     edit = re.match(
         r"^(?:please )?(?:add|remove|delete|clear|swap|replace|change|set|increase|decrease|"
@@ -176,7 +178,7 @@ async def turn(
     )
     clear_limit = word in CLEAR_LIMIT and "?" not in message
     if (
-        edit is not None
+        (edit is not None or quantity_edit(word) is not None)
         and not clear_limit
         and await run_in_threadpool(invalidate_preview, uid)
     ):
@@ -291,12 +293,13 @@ async def turn(
 
 
 def decision_question(text: str) -> bool:
-    word = follow_up(text)
+    word = follow_up(text.rstrip(" .?!"))
     return "?" in text and (word in {"yes", "no"} or word.isdecimal())
 
 
 def follow_up(text: str) -> str:
-    return text.strip().casefold().rstrip(" .?!")
+    raw = text.strip().casefold()
+    return {"haan": "yes", "haan ji": "yes", "nahi": "no"}.get(raw, raw.rstrip(" .?!"))
 
 
 async def swap(session, uid, credential, message, previous, request):
