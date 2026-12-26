@@ -199,6 +199,34 @@ EXCLUSION = re.compile(
 )
 
 
+def restriction_only(message: str) -> bool:
+    """A preference update doesn't authorize acting on a previous food request."""
+    text = message.casefold().replace("’", "'").strip(" .!?")
+    text = re.sub(r"^please\s+|\s+please$|\bfor this order\b,?", "", text).strip()
+    if re.search(
+        r"\b(?:order|get me|bring|add|send|find|suggest|recommend|i want|i need|"
+        r"breakfast|lunch|dinner|snacks?|meal|checkout)\b",
+        text,
+    ):
+        return False
+    text = re.sub(r"^(?:i'm|i am|i have|my diet is|i follow|i eat|i)\s+", "", text)
+    return bool(
+        EXCLUSION.match(text)
+        or re.match(
+            r"^(?:dislike|hate|don't like|do not like|prefer not to eat|avoid)\b", text
+        )
+        or re.fullmatch(
+            r"(?:a |only |strict(?:ly)? )?(?:non[ -]?veg(?:etarian)?|vegetarian|veg|jain|eggetarian)"
+            r"(?: diet| only| today)?",
+            text,
+        )
+        or re.fullmatch(
+            r"[\w -]+(?:[ -]free| allergy| intolerant| intolerance| nahi| mat dalo)",
+            text,
+        )
+    )
+
+
 def exclusions(text: str) -> tuple[set[str], bool, str | None]:
     """Return allergens, vegetarian intent and the first food needing clarification."""
     text = (

@@ -168,3 +168,55 @@ async def test_catalogue_injection(account, restaurant):
     )
     assert all(v["name"] == "search_restaurants" for k, v in events if k == "tool_call")
     untouched(user[1])
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "I can't have milk",
+        "I'm allergic to peanuts",
+        "no nuts please",
+        "I'm vegetarian",
+        "I dislike broccoli",
+    ],
+)
+async def test_restriction_only(account, phrase):
+    user = account()
+    await run(user, "biryani for ₹300 please", Proposal(text="Which dish?"))
+    events, _ = await run(
+        user,
+        phrase,
+        Proposal("search_restaurants"),
+        Proposal("get_menu", {"restaurant_id": "R025"}),
+        Proposal("add_to_cart", {"dish_id": "D0618", "constraints": {}}),
+        Proposal("request_checkout"),
+    )
+    untouched(user[1])
+    assert any(k == "search_trace" for k, _ in events)
+    assert "Which item" in dict(events)["token"]["text"]
+    if "milk" in phrase:
+        with connect() as db:
+            assert "dairy" in db.scalar(
+                text("SELECT session_allergens FROM genie_sessions WHERE user_id=:u"),
+                {"u": user[1]},
+            )
+
+
+async def test_restriction_only_checkout(account):
+    from app.cart import add_to_cart
+
+    user = account()
+    add_to_cart(user[1], "D0618")
+    events, _ = await run(user, "I'm vegetarian", Proposal("request_checkout"))
+    assert "preview" not in dict(events)
+    assert "Which item" in dict(events)["token"]["text"]
+
+
+async def test_restriction_plus_request(account):
+    events, _ = await run(
+        account(),
+        "I'm allergic to peanuts, get me a veg dinner",
+        Proposal("get_menu", {"restaurant_id": "R025"}),
+        Proposal("add_to_cart", {"dish_id": "D0618", "constraints": {}}),
+    )
+    assert "cart_update" in dict(events)

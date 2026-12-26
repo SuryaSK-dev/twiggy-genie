@@ -36,6 +36,7 @@ from app.genie.selection import (
     floor,
     quantity_edit,
     requested_items,
+    restriction_only,
     selection,
     spice_request,
 )
@@ -519,6 +520,7 @@ async def _turn(
                 schema["properties"]["constraints"] = Constraints.model_json_schema()
                 schema.setdefault("required", []).append("constraints")
         normalized = follow_up(message)
+        restrictions_only = restriction_only(message)
         if re.fullmatch(
             r"(?:(?:order|get me|what's|what is) )?(?:my|your|the) usual", normalized
         ):
@@ -747,6 +749,15 @@ async def _turn(
                         "code": "FORBIDDEN_CALL",
                         "message": "Tool or argument blocked.",
                         "suggested_next": "Review the request.",
+                    },
+                )
+                break
+            if restrictions_only and name in {"add_to_cart", "request_checkout"}:
+                yield (
+                    "token",
+                    {
+                        "action": "must_clarify",
+                        "text": "Which item would you like to add?",
                     },
                 )
                 break
