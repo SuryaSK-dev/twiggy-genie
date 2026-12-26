@@ -115,3 +115,11 @@ def account(host):
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limits():
+    from app import auth
+
+    auth._eval_hits.clear()
+    auth._login_hits.clear()
