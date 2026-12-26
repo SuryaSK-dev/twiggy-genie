@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import {
   Sparkles,
+  Clock3,
   Mic,
   Square,
   Volume2,
@@ -108,6 +109,22 @@ function Options({
     </div>
   );
 }
+function mealSuggestion() {
+  const hour = Number(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      hourCycle: "h23",
+    }).format(new Date()),
+  );
+  const meal =
+    hour < 5 || hour >= 23 ? "late-night snacks" :
+    hour < 11 ? "breakfast" :
+    hour < 16 ? "lunch" :
+    hour < 19 ? "evening snacks" : "dinner";
+  return `Show me suggestions for ${meal}`;
+}
+
 export default function Workspace({
   token,
   leave,
@@ -452,7 +469,13 @@ export default function Workspace({
     return () => clearTimeout(timer);
   }, [pending]);
   const disabled = busy || !profile;
+  const [meal, setMeal] = useState(mealSuggestion);
+  useEffect(() => {
+    const timer = setInterval(() => setMeal(mealSuggestion()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
   const suggestions = [
+    { icon: Clock3, text: meal },
     { icon: Utensils, text: "Browse restaurants" },
     { icon: Leaf, text: "Find a vegetarian meal" },
     { icon: Sparkles, text: "Something spicy" },

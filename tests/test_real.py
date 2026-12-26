@@ -456,3 +456,28 @@ async def test_both_providers_down(free, account, monkeypatch):
         assert trace["error_code"] == "UNAVAILABLE" and len(trace["attempts"]) == 6
         assert (await c.get("/api/genie/state")).json() == state
         assert (await invoke(mcp, "view_cart")) == basket
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("provider", ["fake", "free"])
+async def test_meal_suggestion_is_read_only(free, account, monkeypatch, provider):
+    monkeypatch.setenv("GENIE_PROVIDER", provider)
+    token, _ = account()
+    sent = mock_provider(
+        monkeypatch,
+        [
+            tool("search_restaurants"),
+            tool("add_to_cart", dish_id="D0618", quantity=1),
+        ],
+    )
+    async with client(free, token) as c:
+        message = {"message": "Show me suggestions for dinner"}
+        response = await c.post("/api/genie/chat", json=message)
+        assert sent == [message]
+        assert "event: error" not in response.text
+        assert "event: tool_result" in response.text and "restaurants" in response.text
+        assert "event: cart_update" not in response.text
+        assert "event: preview" not in response.text
+        assert not (await c.get("/api/cart")).json()["items"]
+        if provider == "free":
+            assert "Which item would you like to add?" in response.text
