@@ -26,7 +26,7 @@ npm run dev -- --port 5173 --strictPort
 
 Open http://localhost:5173 and sign in, create an account or select Try a demo. Demo profiles use the existing evaluation-token route and create test records. FakeLLM supports menu browsing and explicit item actions. To exercise high-value consent, set a Bengaluru vegetarian demo budget of 5000 and send `add 8 D0618`. Review the cart, confirm, then type the displayed total. Only a second click submits the exact server-provided paise value.
 
-Chat uses authenticated streaming fetch. Profile, cart edits, consent and saved preferences use REST. Reading the cart and polling order status use the backend's stateless JSON MCP endpoint with bearer authentication. The client polls active orders every ten seconds. The tab retains the bearer token and last placed order ID in sessionStorage. Signing out clears them locally. It does not revoke a token at the server. Reloading during checkout requires a fresh preview.
+Chat and order tracking use authenticated fetch with Server-Sent Events (SSE). Tracking connects to `GET /api/genie/orders/{id}/events` with a bearer header and can resume with Last-Event-ID. Profile, cart edits, consent and saved preferences use REST. The tab retains the bearer token and last placed order ID in sessionStorage. Sign-out requests server logout and clears the local session.
 
 ## Deployment settings
 

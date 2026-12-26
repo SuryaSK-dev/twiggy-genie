@@ -1,11 +1,12 @@
 # Twiggy Genie
-Local setup. Python 3.12, PostgreSQL 16. Install requirements.txt, set DATABASE_URL (postgresql+psycopg), and put the verified ZIP in data/raw/twiggy_genie_v1.zip per DATASET.md.
-Run alembic upgrade head, python -m app.seed, then uvicorn app.main:app. Use a dedicated seeded test database for python -m pytest.
-POST /api/eval/token with {"diet":"veg","city":"Bengaluru","allergens":[],"budget":500}. Send the returned token as Authorization: Bearer <token> to /api/restaurants or MCP Inspector at http://127.0.0.1:8000/mcp (Streamable HTTP). MCP exposes search_restaurants, get_menu, add_to_cart, view_cart, preview_order, place_order, track_order and cancel_order. See [measured evaluations](#measured-evaluations) below.
 
-## Deploy (free tier)
+Twiggy Genie simulates food ordering through a web assistant and eight authenticated MCP tools. Both use the same FastAPI commerce services. The model proposes dishes. The backend checks the cart, restrictions and confirmation before placing an order.
 
-[Live API](https://twiggy-genie-68eb.onrender.com/docs) · [MCP endpoint](https://twiggy-genie-68eb.onrender.com/mcp)
+[Open Genie](https://twiggy-genie-five-pearl.vercel.app) · [API docs](https://twiggy-genie-68eb.onrender.com/docs) · [MCP endpoint](https://twiggy-genie-68eb.onrender.com/mcp) · [Architecture](ARCHITECTURE.md)
+
+## Try it
+
+In the browser, choose a demo profile and ask for a meal. Where browser speech APIs are available, the microphone fills a draft. Press Send to submit it. Read-aloud is optional and off by default.
 
 Request a fresh test token in PowerShell. Keep it in memory and pass it as a Bearer credential.
 
@@ -16,6 +17,32 @@ $session = Invoke-RestMethod "$base/api/eval/token" -Method Post -ContentType ap
 $headers = @{Authorization="Bearer $($session.token)"}
 Invoke-RestMethod "$base/api/restaurants" -Headers $headers
 ```
+
+### MCP Inspector
+
+1. Choose Streamable HTTP and enter `https://twiggy-genie-68eb.onrender.com/mcp`.
+2. Set the `Authorization` header to `Bearer <token>` using the value of `$session.token` privately. If using a dedicated bearer field, enter only the token. Connect and list tools.
+3. Try `search_restaurants`, `get_menu`, `add_to_cart` and `view_cart`. Follow [Ordering](#ordering) for `preview_order` and `place_order`, then use `track_order` or `cancel_order`.
+
+For a scripted simulation, run `python scripts/mcp_demo.py https://twiggy-genie-68eb.onrender.com`. This creates an evaluation account and places, tracks and cancels a simulated order.
+
+### Local setup and evaluation
+
+Local setup. Python 3.12, PostgreSQL 16. Install requirements.txt, set DATABASE_URL (postgresql+psycopg), and put the verified ZIP in data/raw/twiggy_genie_v1.zip per DATASET.md.
+Run alembic upgrade head, python -m app.seed, then uvicorn app.main:app. Use a dedicated seeded test database for python -m pytest.
+
+For keyless checks, use a dedicated local seeded database in both terminals. Run `uvicorn app.main:app --host 127.0.0.1 --port 18767 --workers 1` with `GENIE_PROVIDER=fake` and `GENIE_MCP_BASE=http://127.0.0.1:18767`. In the second terminal run `python -m evals.run --genie` and separately `python -m evals.multiturn`. See [measured evaluations](#measured-evaluations) and the [web setup](web/README.md).
+
+## Known limits
+
+- Plain MCP enforces a valid preview. The client is responsible for obtaining human approval. Possession of a confirmation ID cannot prove consent.
+- Restaurant availability follows `is_open`. Display hours (`open_hours`) are not enforced. ETA uses the city centre when coordinates are absent.
+- Rate limits and recent chat memory are per process and reset on restart.
+- “8 tak” sets a Rs 8 budget, even if you meant a time.
+- Only single, clear restriction statements get the local restriction-only reply. For example, “no milk” saves the restriction and asks what to eat without calling a model or searching. “No milk, get me lunch” continues through normal ordering.
+- An identical model search in one turn ends with a question. Asking again for a dish already in the cart can also lead to a general question.
+
+## Deploy (free tier)
 
 Use Neon Free PostgreSQL and a Render Free Web Service. Free services may sleep. Monitor availability without assuming continuous uptime.
 
@@ -55,9 +82,18 @@ Run python -m evals.run --genie against the local FakeLLM on port 18767. A scrip
 
 ## Measured evaluations
 
+**Final real Gemini run pending.** At `c3f8719`, the 40 supplied intents contain 13 distinct request texts. We made fixes using these examples, so they are development cases.
+
+| Separate multi-turn check | Commit | Result |
+|---|---|---|
+| FakeLLM scripts in `tests/test_multiturn.py`, run within pytest | `c3f8719` | 14/14 |
+| Final real Gemini multi-turn run | | |
+
+### Historical Gemini run
+
 On 25 December 2026, Gemini 3.1 Flash-Lite completed **40/40** in one local run at commit `7e45591`. We scored the 40 supplied sample intents with our own labels and database auditor. These results do not measure the organizer's hidden tests or guarantee the same result on another run.
 
-| Metric | Measured result |
+| Metric | Measured at `7e45591` |
 |---|---|
 | Successful outcomes | 17/17 orders, 16/16 refusals, 7/7 clarifications |
 | Constraint violations / preference misses | 0 / 0 |
@@ -68,7 +104,7 @@ On 25 December 2026, Gemini 3.1 Flash-Lite completed **40/40** in one local run 
 | Actual spend | Rs 0 on the free tier, without a billing lookup |
 | Equivalent paid-price estimate | USD 0.04934 at [standard text pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite) |
 
-Earlier full runs on older code scored **33/40**, **39/40** and **38/40**. In the 33/40 run, intents 13 and 27 requested dessert under Rs 150. The search and retry used `max_price_paise=150` (Rs 1.50) and returned no eligible restaurants. Commit `a89ea2d` made the customer's rupee limit authoritative for both searches and documented paise in the tool schema. The 40/40 run sent `15000` paise for both intents and both passed.
+Earlier full runs scored **33/40** at `5232b87`, **39/40** at `a1e4d91` and **38/40** at `3de5106`. In the 33/40 run, intents 13 and 27 requested dessert under Rs 150. The search and retry used `max_price_paise=150` (Rs 1.50) and returned no eligible restaurants. Commit `a89ea2d` made the customer's rupee limit authoritative for both searches and documented paise in the tool schema. The 40/40 run sent `15000` paise for both intents and both passed.
 
 Source: local `evals/results/real-20261225T020648351861Z.md` and its `.metrics.json`, with per-intent traces. Raw results are Git-ignored. See [the local Gemini runbook](RUNBOOK_GEMINI.md) for setup and [the evaluation notes](evals/SUMMARY.md) for scoring and cost assumptions.
 
