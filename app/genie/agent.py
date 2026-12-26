@@ -939,8 +939,8 @@ async def _turn(
                     yield "token", {
                         "action": "must_clarify",
                         "reason": "STEP_LIMIT",
-                        "text": f"No matching dish found for “{label}” within your current rules. "
-                        "Would you like to try another dish or budget?",
+                        "text": f"I couldn't settle on one dish for “{label}” within your current rules. "
+                        "Which dish or restaurant would you like, or should I try another budget?",
                     }
                     break
                 searches.append(args.copy())
