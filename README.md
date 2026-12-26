@@ -41,6 +41,8 @@ For keyless checks, use a dedicated local seeded database in both terminals. Run
 - “8 tak” sets a Rs 8 budget, even if you meant a time.
 - Only single, clear restriction statements get the local restriction-only reply. For example, “no milk” saves the restriction and asks what to eat without calling a model or searching. “No milk, get me lunch” continues through normal ordering.
 - An identical model search in one turn ends with a question. Asking again for a dish already in the cart can also lead to a general question.
+- Duplicate dish names can prevent Genie from resolving “add the second one”. It may ask which menu you mean and leave the cart unchanged.
+- When a requested addition belongs to another restaurant, Genie can reach its step limit and ask a general question without explaining the one-restaurant cart rule.
 
 ## Deploy (free tier)
 
@@ -82,14 +84,36 @@ Run python -m evals.run --genie against the local FakeLLM on port 18767. A scrip
 
 ## Measured evaluations
 
-**Final real Gemini run pending.** At `c3f8719`, the 40 supplied intents contain 13 distinct request texts. We made fixes using these examples, so they are development cases.
+### Final local Gemini run — 26 December 2026
+
+At `6115e30`, `gemini-3.1-flash-lite` completed **40/40 supplied sample intents** in one local run. The 40 intents contain 13 distinct request texts. We used these examples during development and scored them with our own labels and database auditor, so this was not a held-out test.
+
+| Metric | Measured at `6115e30` |
+|---|---|
+| Successful outcomes | 17/17 orders, 16/16 refusals, 7/7 clarifications |
+| Constraint violations / preference misses | 0 / 0 |
+| End-to-end latency | p50 14.8 s, p95 41.9 s |
+| MCP calls | 154 total, 3.85 per intent |
+| Provider requests | 89 requests, 73 answers, 16 Gemini timeouts, 0 fallbacks |
+| Tokens | 184,304 input + 2,197 output = 186,501 total. Thinking tokens unreported. |
+| Equivalent paid-price estimate | USD 0.04937 |
+| Actual spend | Rs 0 on the free tier, without a billing lookup |
+
+Local report `evals/results/real-20261226T091700649896Z.md` and metrics `evals/results/real-20261226T091700649896Z.metrics.json` cover the sample intents only.
+
+### Multi-turn results
 
 | Separate multi-turn check | Commit | Result |
 |---|---|---|
 | FakeLLM scripts in `tests/test_multiturn.py`, run within pytest | `c3f8719` | 14/14 |
-| Final real Gemini multi-turn run | | |
+| Final real Gemini run, reported separately | `6115e30` | 12/14 |
 
-### Historical Gemini run
+Two Gemini scripts failed at `6115e30`.
+
+- **ordinal** — The menu contained duplicate dish names. After “add the second one”, Genie asked “Which menu do you mean?” and added nothing.
+- **combined** — The script was written for FakeLLM, which adds nothing on the first turn. Gemini had already added a dish from one restaurant. When the user asked to “add D0618” from another restaurant, Genie left it out and reached the step limit. It asked a general question instead of explaining the restaurant conflict. The later order contained only the previewed dish the user approved.
+
+### Historical Gemini run — `7e45591`
 
 On 25 December 2026, Gemini 3.1 Flash-Lite completed **40/40** in one local run at commit `7e45591`. We scored the 40 supplied sample intents with our own labels and database auditor. These results do not measure the organizer's hidden tests or guarantee the same result on another run.
 
