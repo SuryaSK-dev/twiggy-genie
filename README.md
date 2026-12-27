@@ -19,6 +19,7 @@ Twiggy Genie simulates food ordering through a web assistant and eight authentic
 ### MCP Inspector
 
 Request a fresh test token in PowerShell. Keep it in memory and pass it as a Bearer credential.
+Only `POST /api/eval/token` defaults an omitted `budget` to Rs 500 (50,000 paise). Signup and profile updates still require a budget in rupees.
 
 ```powershell
 $base = "https://twiggy-genie-68eb.onrender.com"
@@ -100,6 +101,8 @@ For free accounts only, GENIE_PROVIDER=free enables the optional Gemini OpenAI-c
 Run python -m evals.run --genie against the local FakeLLM on port 18767. A scripted user selects a dish and sends consent for orderable scenarios. This is an integration exercise, not a model benchmark.
 
 ## Measured evaluations
+
+The optional eval-token budget was added after the measured Gemini run at `6115e30`. We did not rerun that evaluation for this change.
 
 Both the sample intents and multi-turn scripts were used during development. Neither is a held-out test. Raw traces are Git-ignored. Use the tables below and the [local rerun instructions](#local-setup-and-evaluation). For a configured real-provider server, the commands are `python -m evals.run --real` and `python -m evals.multiturn --real`. See the [Gemini runbook](RUNBOOK_GEMINI.md) before using provider quota.
 

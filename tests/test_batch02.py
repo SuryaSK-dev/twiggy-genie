@@ -77,6 +77,25 @@ def test_token(isolated, value, monkeypatch):
     assert client.get("/api/profile", headers=h).status_code == 401
 
 
+def test_eval_budget_default(isolated):
+    profile = base.copy()
+    del profile["budget"]
+    for payload, paise in [(profile, 50000), (dict(profile, budget=275), 27500)]:
+        response = client.post("/api/eval/token", json=payload)
+        assert response.status_code == 200
+        h = headers(response.json()["token"])
+        assert client.get("/api/profile", headers=h).json()["budget_paise"] == paise
+        assert client.put("/api/profile", headers=h, json=profile).status_code == 422
+
+
+def test_signup_requires_budget(isolated):
+    profile = dict(base, address="12 Test Street")
+    del profile["budget"]
+    credentials = {"email": f"{uuid4()}@example.org", "password": str(uuid4())}
+    response = client.post("/api/auth/signup", json=dict(credentials, profile=profile))
+    assert response.status_code == 422
+
+
 def test_profiles(isolated):
     a, b = [
         headers(client.post("/api/eval/token", json=base).json()["token"])

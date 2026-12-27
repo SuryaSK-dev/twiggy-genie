@@ -36,12 +36,15 @@ def fail(code: str, msg: str, status: int = 400) -> HTTPException:
     )
 
 
+Budget = Annotated[int, Field(ge=0, le=92233720368547758)]
+
+
 class Profile(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     diet: str
     allergens: list[Annotated[str, Field(max_length=80)]] = Field(max_length=64)
     city: str = Field(min_length=1, max_length=80)
-    budget: int = Field(ge=0, le=92233720368547758)
+    budget: Budget
     address: str | None = Field(default=None, max_length=500)
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
@@ -61,6 +64,10 @@ class Profile(BaseModel):
         if (self.latitude is None) != (self.longitude is None):
             raise ValueError("Coordinates must be provided together")
         return self
+
+
+class EvalProfile(Profile):
+    budget: Budget = 500
 
 
 class Credentials(BaseModel):
@@ -161,7 +168,7 @@ def logout(
 
 
 @router.post("/eval/token")
-def evaluation(p: Profile) -> dict[str, str]:
+def evaluation(p: EvalProfile) -> dict[str, str]:
     limit = os.getenv("EVAL_TOKEN_RPM", "120")
     cap = (
         int(limit)
