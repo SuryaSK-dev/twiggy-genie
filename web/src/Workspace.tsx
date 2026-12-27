@@ -9,7 +9,8 @@ import {
   MapPin,
   LogOut,
   SendHorizontal,
-  Plus,
+  Star,
+  Store,
   ChevronRight,
   ShoppingBag,
   Heart,
@@ -59,7 +60,11 @@ function Options({
   send,
   busy,
 }: {
-  items: Option[];
+  items: (Option & {
+    rating?: number;
+    veg_type?: string | null;
+    spice_level?: number | null;
+  })[];
   send: (message: string, label: string) => void;
   busy: boolean;
 }) {
@@ -69,39 +74,41 @@ function Options({
   );
   return (
     <div className="options">
+      <b className="kicker">{items[0]?.price_paise == null ? "Restaurants" : "Menu"} · {items.length}</b>
       {sorted.slice(0, limit).map((item) => {
-        const dish = item.price_paise !== undefined;
+        const dish = item.price_paise != null;
+        const eta = item.eta_minutes ?? item.min_eta_minutes;
+        const action = dish ? "Add" : "View menu";
         return (
-          <button
-            key={item.id}
-            disabled={!item.eligible || busy}
-            onClick={() =>
-              send(
-                (dish ? "add " : "menu ") + item.id,
-                (dish ? "Add " : "Show menu · ") + item.name,
-              )
-            }
-          >
-            <span>
-              <b>{item.name}</b>
-              <small>
-                {item.eligible
-                  ? [
-                      item.cuisine,
-                      (item.eta_minutes ?? item.min_eta_minutes) + " min",
-                      item.allergens?.length
-                        ? "Contains " + item.allergens.join(", ")
-                        : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")
-                  : item.reason?.replaceAll("_", " ").toLowerCase() ||
-                    "Unavailable"}
-              </small>
-            </span>
-            {dish && <b>{money(item.price_paise!)}</b>}
-            {dish ? <Plus /> : <ChevronRight />}
-          </button>
+          <article className="choice" key={item.id}>
+            <div className="details">
+              <div className="facts">
+                {dish ? item.veg_type && (
+                  <span className={"diet " + item.veg_type}>
+                    {item.veg_type === "nonveg" ? "Non-veg" : item.veg_type}
+                  </span>
+                ) : <Store size={16} />}
+                {item.rating != null && <span><Star size={13} fill="currentColor" />{item.rating}</span>}
+                {eta != null && <span><Clock3 size={14} />{eta} min</span>}
+              </div>
+              <strong>{item.name}</strong>
+              {item.cuisine && <small>{item.cuisine}</small>}
+              {item.spice_level != null && <small>Spice level {item.spice_level}</small>}
+              {!!item.allergens?.length && <small>Contains {item.allergens.join(", ").replaceAll("_", " ")}</small>}
+              {!item.eligible && <small className="reason">{item.reason?.replaceAll("_", " ").toLowerCase() || "Unavailable"}</small>}
+            </div>
+            <div className="pick">
+              {item.price_paise != null && <b>{money(item.price_paise)}</b>}
+              <button
+                aria-label={action + " " + item.name}
+                disabled={!item.eligible || busy}
+                onClick={() => send((dish ? "add " : "menu ") + item.id,
+                  (dish ? "Add " : "Show menu · ") + item.name)}
+              >
+                {dish ? "Add +" : <>Menu <ChevronRight /></>}
+              </button>
+            </div>
+          </article>
         );
       })}
       {limit < items.length && (
@@ -254,7 +261,14 @@ export default function Workspace({
     };
   }, [orderId, client]);
   useEffect(() => {
-    if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
+    const pane = feed.current;
+    if (!pane) return;
+    pane.scrollTop = posts.length ? pane.scrollHeight : 0;
+    // Start long menus at their first item, including after the short closing reply.
+    const results = pane.querySelector(".options:last-child, .options:nth-last-child(2):has(+ .bot)");
+    if (results && results.clientHeight > pane.clientHeight) {
+      pane.scrollTop += results.getBoundingClientRect().top - pane.getBoundingClientRect().top - 14;
+    }
   }, [posts, tab]);
   useEffect(() => {
     if (side.current) side.current.scrollTop = 0;
@@ -328,7 +342,7 @@ export default function Workspace({
             beat((n) => n + 1);
             break;
           case "tool_call":
-            post("tool", (data as Result).name);
+            post("tool", (data as Result).name.replaceAll("_", " "));
             break;
           case "tool_result": {
             const result = (data as Result).data;
@@ -541,13 +555,15 @@ export default function Workspace({
           <div className="feed" ref={feed}>
             {posts.length === 0 ? (
               <div className="welcome">
-                <Genie />
-                <h1>
-                  What are you <i>craving?</i>
-                </h1>
-                <p>
-                  Tell me what sounds good. I’ll keep your food profile in mind.
-                </p>
+                <div className="welcome-banner">
+                  <Genie />
+                  <div>
+                    <span className="kicker">Twiggy Genie{profile && " · " + profile.city}</span>
+                    <h1>What are you <i>craving?</i></h1>
+                    <p>Tell me your tastes and budget. I’ll check your food profile as we go.</p>
+                  </div>
+                </div>
+                <h3>Quick picks</h3>
                 <div className="quick">
                   {suggestions.map(({ icon: Icon, text }) => (
                     <button
@@ -576,7 +592,7 @@ export default function Workspace({
                     <div key={i} className={"post " + m.kind}>
                       {m.kind === "tool" && <Activity size={15} />}
                       {m.kind === "bot" && <Sparkles size={17} />}
-                      {m.kind === "bot" ? replyText(m.text) : m.text}
+                      <span>{m.kind === "bot" ? replyText(m.text) : m.text}</span>
                     </div>
                   ),
                 )}
@@ -597,7 +613,7 @@ export default function Workspace({
             <div className="activity" role="status">
               {busy ? (
                 <>
-                  <span className="dot" /> Working…{" "}
+                  <span className="dot" /> Genie is working…{" "}
                   {pulse > 0 ? "· Heartbeat " + pulse : ""}
                 </>
               ) : pending ? (pending.state==="HIGH_VALUE_AWAITING_AMOUNT" ? "Enter the exact rupee total or type no." : "Type yes to confirm or no to decline.") : fake ? (

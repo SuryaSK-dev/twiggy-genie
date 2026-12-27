@@ -8,7 +8,7 @@
   font-size: 15px;
   --ink: #153f35;
   --green: #126752;
-  --muted: #60726a;
+  --muted: #50665f;
   --line: #e3e6de;
   --cream: #fffbf2;
   --gold: #ffdd90;
@@ -721,21 +721,14 @@ aside {
 }
 .options {
   display: grid;
-  gap: 6px;
-  max-width: 610px;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 262px), 1fr));
+  min-width: 0;
 }
 .options button {
   padding: 13px 16px;
   border: 1px solid var(--line);
   border-radius: 14px;
-}
-.options span {
-  text-align: left;
-  flex: 1;
-  overflow-wrap: anywhere;
-}
-.options svg {
-  width: 17px;
 }
 .options small {
   font-size: 13px;
@@ -953,3 +946,122 @@ dialog p {
     max-height: 200px;
   }
 }
+/* Conversation and menu */
+.workspace {background:#f4f6f1}
+.panel, .conversation, dialog {box-shadow:0 6px 24px #143d3008}
+.welcome {width:min(92%,740px); text-align:left}
+.welcome-banner {
+  display:flex; align-items:center; flex-direction:row-reverse; gap:16px;
+  background:linear-gradient(110deg,#fff6da,#ffe6ad);
+  border-radius:24px; padding:clamp(18px,3vw,36px);
+}
+.welcome-banner .genie {width:36%; flex:none; margin:0; height:auto; max-height:20dvh}
+.welcome-banner h1 {line-height:1.06; letter-spacing:-.04em}
+.welcome-banner p {font-size:15px; color:#40564b}
+.kicker {font-size:12px; letter-spacing:.11em; color:#29604e; text-transform:uppercase}
+.welcome h3 {margin:24px 0 12px}
+.quick {margin:0; gap:10px}
+@media (min-width:801px) {
+  .welcome-banner {padding-block:22px}
+  .quick button {padding-block:10px}
+}
+.quick button {line-height:1.35; transition:background .16s,border-color .16s}
+.quick button svg:first-child {background:#e5f6ed; border-radius:10px; width:34px; height:34px; padding:7px}
+.quick button:nth-child(odd) svg:first-child {background:#fff2d7;color:#945315}
+.quick button:hover {border-color:#7aa897}
+.composer {border-top:1px solid var(--line); background:#fff}
+.composer form {border-color:#a6bdb3}
+.activity {font-size:13px; color:#48655b}
+.dot {animation:breathe 1s alternate infinite}
+@keyframes breathe {to {box-shadow:0 0 0 5px #1f98682b}}
+.posts {gap:18px}
+.post {font-size:15px; line-height:1.55}
+.post span {min-width:0}
+.bot {background:#eef5f0; border:1px solid #dfece3}
+.post.tool {background:transparent; border-left:2px solid #c4d9cf; color:#526a62;
+  border-radius:0; padding:2px 10px; font-weight:600; line-height:1.4; font-family:inherit;
+  text-transform:capitalize; align-items:center}
+.tool + .tool {margin-top:-14px}
+.options > .kicker,.options > .text {grid-column:1/-1}
+.choice {display:flex; justify-content:space-between; gap:10px; padding:16px;
+  border:1px solid #dce6df; border-radius:18px; background:#fff;
+  box-shadow:0 3px 10px #23473108; font-variant-numeric:tabular-nums}
+.choice:hover {border-color:#93baaa}
+.details {min-width:0; overflow-wrap:anywhere}
+.details strong {font-size:16px; line-height:1.3}
+.facts,.facts span {display:flex; flex-wrap:wrap; align-items:center; gap:5px}
+.facts {gap:10px; margin-bottom:9px; color:#48655b; font-size:12px; font-weight:650}
+.facts .lucide-star {color:#936112}
+.diet {text-transform:capitalize; color:#106349}
+.diet:before {content:"";width:7px;height:7px;border:2px solid white;background:currentColor;outline:1px solid;border-radius:3px}
+.diet.nonveg,.options .reason {color:#973b35}
+.diet.egg {color:#835012}
+.pick {display:grid; justify-items:end; align-content:space-between; gap:12px}
+.options .pick button {background:#eaf7ed; color:#07543e; border-color:#93c2aa;
+  border-radius:11px; padding:9px 13px; min-height:42px; min-width:76px; font-size:14px}
+.options .pick button:not(:disabled):hover {background:var(--green);color:white}
+.options .pick button:disabled {opacity:.72}
+.pick button svg {width:14px}
+
+/* Basket, approval and order progress */
+.panel {font-variant-numeric:tabular-nums}
+.empty {padding-block:24px 12px}
+.stamp {background:#fff1ce; transform:rotate(-6deg)}
+.unit {display:block; color:var(--muted); margin-top:5px; font-size:13px}
+.line .spread,.confirm .spread {align-items:baseline; font-size:15px}
+.spread b {flex-shrink:0}
+.safety .spread b {flex-shrink:1}
+.qty {background:#eff8f2; border-color:#bedcca; gap:8px}
+.qty button,.line .remove {width:38px; height:38px}
+.total {border-top:1px dashed #aabfb4; padding-top:18px; font-size:18px}
+.confirm {background:#fffcf3; border:2px solid #e1bb66}
+.confirm p {color:#485d54}
+.confirm .timer {font-weight:700; color:#795119}
+.confirm label {background:#ffefc9; padding:12px; border-radius:14px}
+.confirm .actions {display:grid; grid-template-columns:2fr 3fr; gap:10px}
+.confirm .actions button {margin:0; min-height:48px; padding:9px}
+.timeline {margin:18px 0}
+.timeline li {position:relative; isolation:isolate; color:#576961; margin:0; padding:9px 0}
+.timeline li:not(:last-child):after {content:"";position:absolute;left:10px;top:50%;width:2px;height:100%;background:#d7e4db;z-index:-1}
+.timeline li.passed:after {background:var(--green)}
+.timeline li span,.timeline li svg {width:22px;height:22px;border:5px solid white;outline:1px solid #d5e3d8;border-radius:50%}
+.timeline .passed svg {background:var(--green);color:white;border:3px solid var(--green)}
+.timeline li.active {color:var(--green)}
+.timeline li.active span {background:var(--green); outline-color:var(--green);box-shadow:none}
+.timeline small {margin-left:auto;background:#dcf4e6;color:#115741;padding:4px 10px;border-radius:20px}
+
+/* Entry and narrow screens */
+.hero {background:radial-gradient(ellipse at 50% 40%,#fff6da,#ffe2a0)}
+.access {background:#f6f7f2}
+.access form {background:white; padding:clamp(22px,3vw,42px); border:1px solid var(--line);
+  border-radius:28px; box-shadow:0 16px 60px #1b453511; width:min(100%,478px)}
+.access .outline {background:#eef8f1; border-color:#afcebd}
+.access label,.choices label {color:var(--ink)}
+input::placeholder {color:#63756d}
+button:focus-visible, input:focus-visible, select:focus-visible {outline:3px solid #29739a;outline-offset:3px}
+@media(max-width:800px){
+  .access {padding:16px}
+  .access form {padding:20px}
+  .welcome-banner {gap:6px; padding:18px}
+  .welcome-banner .genie {width:33%}
+  .welcome-banner p {font-size:13px}
+  .welcome-banner h1 {font-size:clamp(26px,6vw,36px)}
+  .quick button {padding:10px; font-size:13px}
+  .quick button svg:first-child {width:25px;height:25px;padding:4px}
+  .quick {gap:8px}
+  .tabs button {min-height:44px}
+  .nav button {width:38px}
+  .choice {padding:14px}
+  .panel {padding:18px}
+  .activity {font-size:12px}
+  .composer input {font-size:16px}
+}
+@media(max-width:480px){
+  .welcome-banner {display:block;position:relative}
+  .welcome-banner .genie {float:right;width:34%;margin-top:6px}
+  .welcome h3 {margin-top:16px}
+  .quick button {min-height:54px}
+  .post {max-width:96%}
+  .composer form {padding-left:10px;gap:5px}
+}
+@media(prefers-reduced-motion:reduce){.dot {animation:none}}

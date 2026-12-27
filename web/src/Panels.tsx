@@ -40,7 +40,7 @@ export function Basket({
           </div>
           <strong>Your cart is empty</strong>
           <p>
-            Ask Genie for a recommendation or browse restaurants to get started.
+            Choose a dish from a menu or tell Genie what you’re craving.
           </p>
         </div>
       ) : (
@@ -48,7 +48,7 @@ export function Basket({
           {cart.items.map((i) => (
             <div className="line" key={i.id}>
               <div className="spread">
-                <strong>{i.name}</strong>
+                <div><strong>{i.name}</strong><small className="unit">{money(i.price_paise)} each · {i.eta_minutes} min</small></div>
                 <b>{money(i.price_paise * i.quantity)}</b>
               </div>
               <div className="spread">
@@ -127,7 +127,7 @@ export function Approval({
         {cancel
           ? "Cancel this order?"
           : high
-            ? "Verify the total"
+            ? "Confirm the exact amount"
             : "Review your order"}
       </h3>
       {cancel ? (
@@ -238,14 +238,16 @@ export function Tracking({
         <strong>Order cancelled</strong>
       ) : (
         <>
-          <ol>
+          <ol className="timeline" aria-label="Order progress">
             {stages.map((stage, n) => (
               <li
                 key={stage}
+                aria-current={n === index ? "step" : undefined}
                 className={n === index ? "active" : n < index ? "passed" : ""}
               >
                 {n < index ? <Check size={14} /> : <span />}
                 {stage.replaceAll("_", " ").toLowerCase()}
+                {n === index && <small>Current</small>}
               </li>
             ))}
           </ol>
