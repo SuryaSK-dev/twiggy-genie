@@ -86,3 +86,14 @@ Diet or price bypass | Recheck service policy against server-side data and integ
 Replay or simultaneous placement | Bind a preview to the cart and conditionally consume it in the transaction | `test_double_preview`, `test_concurrent` | The database cannot tell who approved in a third-party client.
 Accidental high-value approval | Require a second step with the exact previewed amount | `test_hinglish_high_value` | Matching the amount cannot prove the person read the preview.
 Excessive requests | Process-local limits and provider pacing | `test_login_window`, `test_429_pacing_across_fallback` | Multiple workers do not share counters.
+
+## Trade-offs
+
+Choice | Gain | Cost
+---|---|---
+Code, not the model, enforces rules and consent | Predictable safety checks | Fixed phrase rules miss some wording, especially Hinglish
+Model has no preview, place or cancel tool in Genie | A generated reply cannot place an order | More harness code and state
+In-process chat memory and rate limits, one worker | No extra service on a free tier | Lost on restart and not shared between workers
+Order status derived from elapsed time | No background worker | The server still reads the database to push updates
+Free hosting and a free model tier | No running cost | Cold starts, quota limits and slow replies (p95 41.9 s in the measured run)
+Loopback MCP calls from Genie | Genie and outside clients share one tool path | Extra overhead per tool call

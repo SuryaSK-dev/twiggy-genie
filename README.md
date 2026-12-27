@@ -8,6 +8,48 @@ Twiggy Genie simulates food ordering through a web assistant and eight authentic
 
 > **One local Gemini run at `6115e30`** — **40/40** sample intents and, separately, **12/14** real multi-turn scripts. The failures were **ordinal** (duplicate names) and **combined** (a second restaurant). Both sets informed development. An earlier Rs 150 search used 150 paise. Commit `a89ea2d` fixed it to 15,000 paise. [Detailed results](#measured-evaluations)
 
+## Test logins
+
+Open the [web app](https://twiggy-genie-five-pearl.vercel.app) and sign in with this shared demo account. It holds simulated data only.
+
+- Email: `demo@twiggygenie.example`
+- Password: `GenieDemo-2026`
+
+You can also select **Try a demo** for a fresh account, or sign up. For API and MCP tests, request a token from `POST /api/eval/token` as shown below. Environment variable names are listed in [.env.example](.env.example) and [web/.env.example](web/.env.example).
+
+## Feature status
+
+"Live" means seen working on the deployed app or in MCP Inspector. "Tested" means covered in code or checked locally, with no recorded live check.
+
+Feature | Status
+---|---
+M1 sign up, log in, profile | Live
+M2 search, menus, carts, order lifecycle, closed restaurants | Ordering live; filters and lifecycle tested
+M3 eight authenticated MCP tools with confirmation | Live
+M4 natural-language ordering and confirmation | Live; quantity edits and swaps tested
+M5 allergen, diet, budget and injection guardrails | Allergen, budget and injection notice live; others tested
+M6 evaluation script and results | Run locally with Gemini
+G1 streaming replies and tool trace | Live (application events, not model tokens)
+G2 "your usual" memory | Tested
+G3 live order tracking | Live
+Voice | Input works in Chrome, not in Brave; read-aloud built
+Hinglish | Listed phrases only
+Time-of-day suggestions | Live; weather not used
+Group orders | Not built
+
+## AI usage log
+
+AI tools did much of the work on this project.
+
+Tool | Used for
+---|---
+ChatGPT Codex (coding agent) | Wrote the code, tests and documents and ran local checks
+Claude | Planning, prompts for the coding agent, review of changes and reports, drafting of some documents
+DeepSeek and ChatGPT | Outside review comments on the project
+Gemini 3.1 Flash-Lite | The model inside Genie at run time
+
+I directed the work, ran commands and live checks, and pushed the commits. Problems found in review included a rupee limit sent as paise and dietary phrases that the code rules missed; both were fixed. Results come from recorded runs and their limits are listed below.
+
 ## Try it in 60 seconds
 
 ### Browser
